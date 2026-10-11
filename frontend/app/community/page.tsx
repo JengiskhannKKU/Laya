@@ -61,18 +61,13 @@ function CommunityGridCard({ community }: { community: LiveCommunity }) {
       transition={{ duration: 0.4 }}
       sx={{
         bgcolor: "#FFFFFF",
-        borderRadius: "20px",
+        borderRadius: 0,
         overflow: "hidden",
-        border: "1px solid #EFE8DA",
-        boxShadow: "0 6px 20px rgba(27,42,74,0.06)",
-        transition: "transform 0.3s ease, box-shadow 0.3s ease",
+        border: "none",
         display: "flex",
         flexDirection: "column",
         height: "100%",
         "&:hover": {
-          transform: "translateY(-4px)",
-          boxShadow: "0 14px 32px rgba(27,42,74,0.14)",
-          borderColor: GOLD,
           "& .shop-banner-img": { transform: "scale(1.05)" },
         },
       }}
@@ -205,11 +200,9 @@ function CommunityGridCard({ community }: { community: LiveCommunity }) {
                       alignItems: "center",
                       gap: 1,
                       p: 0.75,
-                      borderRadius: "10px",
+                      borderRadius: 0,
                       bgcolor: "#FAF7F2",
-                      border: "1px solid #EFE8DA",
-                      transition: "border-color 0.2s ease",
-                      "&:hover": { borderColor: GOLD },
+                      border: "none",
                     }}
                   >
                     <Box

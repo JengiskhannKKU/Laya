@@ -10,7 +10,6 @@ import ArrowForwardRoundedIcon from "@mui/icons-material/ArrowForwardRounded";
 import ArrowBackIosNewRoundedIcon from "@mui/icons-material/ArrowBackIosNewRounded";
 import ArrowForwardIosRoundedIcon from "@mui/icons-material/ArrowForwardIosRounded";
 import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
-import SparklesIcon from "@mui/icons-material/AutoAwesomeRounded";
 import Image from "next/image";
 import Link from "next/link";
 import { motion } from "framer-motion";
@@ -295,22 +294,19 @@ export default function GallerySection() {
 
         {/* ─── Section Header ─── */}
         <Box sx={{ textAlign: "center", mb: { xs: 3.5, md: 5.5 } }}>
-          <Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.75, mb: 1 }}>
-            <SparklesIcon sx={{ fontSize: 16, color: GOLD }} />
-            <Typography
-              sx={{
-                fontFamily: FONT,
-                fontWeight: 600,
-                fontSize: "0.8rem",
-                color: GOLD,
-                letterSpacing: "0.14em",
-                textTransform: "uppercase",
-              }}
-            >
-              HERITAGE & DESIGN GALLERY
-            </Typography>
-            <SparklesIcon sx={{ fontSize: 16, color: GOLD }} />
-          </Box>
+          <Typography
+            sx={{
+              fontFamily: FONT,
+              fontWeight: 600,
+              fontSize: "0.72rem",
+              color: GOLD,
+              letterSpacing: "0.24em",
+              textTransform: "uppercase",
+              mb: 1,
+            }}
+          >
+            HERITAGE & DESIGN GALLERY
+          </Typography>
 
           <Typography
             component="h2"
@@ -361,13 +357,12 @@ export default function GallerySection() {
                 sx={{
                   position: "relative",
                   width: "100%",
-                  aspectRatio: "1/1", // ทรงสี่เหลี่ยมจัตุรัสขอบมน ตามเรฟไอโฟน
-                  borderRadius: { xs: "12px", sm: "16px", md: "20px" },
+                  aspectRatio: "1/1",
+                  borderRadius: 0,
                   overflow: "hidden",
                   bgcolor: "#EADFCB",
                   cursor: "pointer",
-                  boxShadow: "0 2px 8px rgba(27,42,74,0.06)",
-                  border: "1px solid rgba(197,165,90,0.15)",
+                  border: "none",
                   transition: "all 0.3s ease",
                   "&:hover": {
                     transform: "scale(1.06)",

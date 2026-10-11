@@ -6,7 +6,6 @@ import IconButton from "@mui/material/IconButton";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import StarRoundedIcon from "@mui/icons-material/StarRounded";
 import FavoriteBorderRoundedIcon from "@mui/icons-material/FavoriteBorderRounded";
 import FavoriteRoundedIcon from "@mui/icons-material/FavoriteRounded";
 import { type Product, productDisplayName } from "@/lib/live-products";
@@ -19,9 +18,8 @@ interface EditorialProductCardProps {
 }
 
 /**
- * การ์ดสินค้าเฉพาะหน้าแรก (Curated For You) ตาม mockup ล่าสุด:
- * ภาพพอร์เทรต 4:5 + GI badge + หัวใจ / ใต้ภาพ: ป้ายทอง CURATED,
- * ชื่อสินค้า Kanit หนา, ชุมชน · จังหวัด, ราคา "X บาท" + ดาวเรตติ้ง
+ * การ์ดสินค้าเฉพาะหน้าแรก (Curated For You) — เหลี่ยมคม ไม่มีเงา/border สี ตาม house style:
+ * ภาพพอร์เทรต 4:5 + หัวใจ / ใต้ภาพ: ป้ายทอง CURATED, ชื่อสินค้า Kanit หนา, ชุมชน · จังหวัด, ฿ราคา
  * แยกจาก ProductCard.tsx เดิม (หน้า search/wishlist ยังใช้อยู่) — ไม่แตะของเดิม
  */
 export default function EditorialProductCard({ product }: EditorialProductCardProps) {
@@ -40,11 +38,6 @@ export default function EditorialProductCard({ product }: EditorialProductCardPr
         textDecoration: "none",
         display: "block",
         minWidth: 0,
-        "&:hover .laya-ed-frame": {
-          transform: "translateY(-4px)",
-          boxShadow: "0 12px 28px rgba(27,42,74,0.12)",
-          borderColor: "rgba(19,40,75,0.14)",
-        },
         "&:hover .laya-ed-img": { transform: "scale(1.05)" },
         "&:hover .laya-ed-cta": {
           opacity: 1,
@@ -55,12 +48,10 @@ export default function EditorialProductCard({ product }: EditorialProductCardPr
       <Box
         className="laya-ed-frame"
         sx={{
-          borderRadius: "12px",
+          borderRadius: 0,
+          border: "none",
           overflow: "hidden",
-          border: "1px solid rgba(19,40,75,0.08)",
           bgcolor: "#FFFFFF",
-          transition:
-            "transform 0.3s ease, box-shadow 0.3s ease, border-color 0.3s ease",
         }}
       >
         {/* ภาพ — พอร์เทรต 4:5 ตาม mockup */}
@@ -89,41 +80,6 @@ export default function EditorialProductCard({ product }: EditorialProductCardPr
               sizes="(max-width: 900px) 50vw, 25vw"
             />
           </Box>
-
-          {/* GI / verified badge — มุมซ้ายบนตาม mockup */}
-          {product.hasGI && (
-            <Box
-              sx={{
-                position: "absolute",
-                top: 10,
-                left: 10,
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 0.4,
-                bgcolor: "rgba(255,255,255,0.92)",
-                backdropFilter: "blur(6px)",
-                px: 0.9,
-                py: 0.35,
-                borderRadius: "999px",
-              }}
-            >
-              <Box
-                sx={{ width: 5, height: 5, borderRadius: "50%", bgcolor: "#C5A55A" }}
-              />
-              <Typography
-                sx={{
-                  fontFamily: '"Kanit", sans-serif',
-                  fontSize: "0.55rem",
-                  fontWeight: 600,
-                  letterSpacing: "0.08em",
-                  color: "#1B2A4A",
-                  lineHeight: 1,
-                }}
-              >
-                GI VERIFIED
-              </Typography>
-            </Box>
-          )}
 
           {/* Wishlist — วงกลมขาวมุมขวาบน */}
           <IconButton
@@ -185,7 +141,7 @@ export default function EditorialProductCard({ product }: EditorialProductCardPr
           </Box>
         </Box>
 
-        {/* Meta ตาม mockup: CURATED ทอง / ชื่อหนา / ชุมชน · จังหวัด / ราคา บาท + ดาว */}
+        {/* Meta: CURATED ทอง / ชื่อหนา / ชุมชน · จังหวัด / ฿ราคา */}
         <Box sx={{ px: 1.5, pt: 1.1, pb: 1.35 }}>
           <Typography
             sx={{
@@ -232,44 +188,17 @@ export default function EditorialProductCard({ product }: EditorialProductCardPr
             {product.community} · {product.province}
           </Typography>
 
-          <Box
+          <Typography
             sx={{
-              display: "flex",
-              alignItems: "baseline",
-              justifyContent: "space-between",
+              fontFamily: '"Kanit", sans-serif',
+              fontWeight: 600,
+              fontSize: "0.95rem",
+              color: "#13284B",
               mt: 0.7,
             }}
           >
-            <Typography
-              sx={{
-                fontFamily: '"Kanit", sans-serif',
-                fontWeight: 600,
-                fontSize: "0.95rem",
-                color: "#13284B",
-              }}
-            >
-              {product.price.toLocaleString()}{" "}
-              <Box
-                component="span"
-                sx={{ fontWeight: 300, fontSize: "0.68rem", color: "#7A7468" }}
-              >
-                {t("home.recommended.baht")}
-              </Box>
-            </Typography>
-            <Box sx={{ display: "flex", alignItems: "center", gap: 0.4 }}>
-              <StarRoundedIcon sx={{ color: "#C9A86A", fontSize: 14 }} />
-              <Typography
-                sx={{
-                  fontFamily: '"Kanit", sans-serif',
-                  fontSize: "0.72rem",
-                  fontWeight: 400,
-                  color: "#7A7468",
-                }}
-              >
-                {product.rating}
-              </Typography>
-            </Box>
-          </Box>
+            ฿{product.price.toLocaleString()}
+          </Typography>
         </Box>
       </Box>
     </Box>

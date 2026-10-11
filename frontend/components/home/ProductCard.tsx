@@ -6,7 +6,6 @@ import IconButton from "@mui/material/IconButton";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import StarRoundedIcon from "@mui/icons-material/StarRounded";
 import FavoriteBorderRoundedIcon from "@mui/icons-material/FavoriteBorderRounded";
 import FavoriteRoundedIcon from "@mui/icons-material/FavoriteRounded";
 import { type Product, productDisplayName } from "@/lib/live-products";
@@ -54,10 +53,6 @@ export default function ProductCard({
           cursor: "pointer",
           scrollSnapAlign: "start",
           "&:hover .laya-card-img": { transform: "scale(1.06)" },
-          "&:hover .laya-card-frame": {
-            transform: "translateY(-6px)",
-            boxShadow: "0 18px 40px rgba(27,42,74,0.16)",
-          },
           "&:hover .laya-card-quick": {
             opacity: 1,
             transform: "translateX(-50%) translateY(0)",
@@ -68,12 +63,10 @@ export default function ProductCard({
         <Box
           className="laya-card-frame"
           sx={{
-            borderRadius: "20px",
+            borderRadius: 0,
+            border: "none",
             overflow: "hidden",
             bgcolor: "#FFFFFF",
-            boxShadow: "0 4px 18px rgba(27,42,74,0.07)",
-            transition:
-              "transform 0.35s cubic-bezier(0.22,0.61,0.36,1), box-shadow 0.35s ease",
           }}
         >
         {/* Image — สัดส่วนจัตุรัสตาม mockup */}
@@ -102,46 +95,6 @@ export default function ProductCard({
               sizes="(max-width: 900px) 50vw, 25vw"
             />
           </Box>
-
-          {/* GI / verified badge */}
-          {product.hasGI && (
-            <Box
-              sx={{
-                position: "absolute",
-                top: 12,
-                left: 12,
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 0.4,
-                bgcolor: "rgba(255,255,255,0.92)",
-                backdropFilter: "blur(6px)",
-                px: 0.9,
-                py: 0.35,
-                borderRadius: "999px",
-              }}
-            >
-              <Box
-                sx={{
-                  width: 5,
-                  height: 5,
-                  borderRadius: "50%",
-                  bgcolor: "#C5A55A",
-                }}
-              />
-              <Typography
-                sx={{
-                  fontFamily: '"Kanit", sans-serif',
-                  fontSize: "0.55rem",
-                  fontWeight: 600,
-                  letterSpacing: "0.08em",
-                  color: "#1B2A4A",
-                  lineHeight: 1,
-                }}
-              >
-                GI VERIFIED
-              </Typography>
-            </Box>
-          )}
 
           {/* Wishlist — วงกลมขาวมุมขวาบน มองเห็นตลอดตาม mockup */}
           <IconButton
@@ -204,7 +157,7 @@ export default function ProductCard({
           </Box>
         </Box>
 
-        {/* Meta ตาม mockup: ชุมชน (เทาเล็ก) / ชื่อสินค้า (serif navy) / ฿ราคา + ดาวทอง */}
+        {/* Meta: ชุมชน (เทาเล็ก) / ชื่อสินค้า (serif navy) / ฿ราคา */}
         <Box sx={{ px: 1.75, pt: 1.25, pb: 1.5, bgcolor: "#FFFFFF" }}>
           <Typography
             sx={{
@@ -236,38 +189,17 @@ export default function ProductCard({
             {displayName}
           </Typography>
 
-          <Box
+          <Typography
             sx={{
-              display: "flex",
-              alignItems: "baseline",
-              justifyContent: "space-between",
+              fontFamily: '"Kanit", sans-serif',
+              fontWeight: 600,
+              fontSize: "1.05rem",
+              color: "#13284B",
               mt: 0.75,
             }}
           >
-            <Typography
-              sx={{
-                fontFamily: '"Kanit", sans-serif',
-                fontWeight: 600,
-                fontSize: "1.05rem",
-                color: "#13284B",
-              }}
-            >
-              ฿{product.price.toLocaleString()}
-            </Typography>
-            <Box sx={{ display: "flex", alignItems: "center", gap: 0.4 }}>
-              <StarRoundedIcon sx={{ color: "#C9A86A", fontSize: 15 }} />
-              <Typography
-                sx={{
-                  fontFamily: '"Kanit", sans-serif',
-                  fontSize: "0.78rem",
-                  fontWeight: 400,
-                  color: "#7A7468",
-                }}
-              >
-                {product.rating}
-              </Typography>
-            </Box>
-          </Box>
+            ฿{product.price.toLocaleString()}
+          </Typography>
         </Box>
         </Box>
       </Box>

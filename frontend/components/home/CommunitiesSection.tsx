@@ -3,6 +3,7 @@ import React, { useState, useEffect } from "react";
 
 import Box from "@mui/material/Box";
 import Typography from "@mui/material/Typography";
+import PlaceRoundedIcon from "@mui/icons-material/PlaceRounded";
 import { motion } from "framer-motion";
 import { fetchCommunities, type LiveCommunity } from "@/lib/communities";
 import Image from "next/image";
@@ -111,22 +112,22 @@ function CommunityCircleCard({ community }: { community: LiveCommunity }) {
         </Typography>
 
         {/* หมุดจังหวัด */}
-        <Typography
-          sx={{
-            fontFamily: '"Kanit", sans-serif',
-            fontWeight: 400,
-            fontSize: "0.66rem",
-            color: "#C9A86A",
-            textAlign: "center",
-            mt: 0.2,
-            whiteSpace: "nowrap",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            maxWidth: "100%",
-          }}
-        >
-          📍 {community.province}
-        </Typography>
+        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 0.25, mt: 0.2, maxWidth: "100%" }}>
+          <PlaceRoundedIcon sx={{ fontSize: 11, color: "#C9A86A", flexShrink: 0 }} />
+          <Typography
+            sx={{
+              fontFamily: '"Kanit", sans-serif',
+              fontWeight: 400,
+              fontSize: "0.66rem",
+              color: "#C9A86A",
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+          >
+            {community.province}
+          </Typography>
+        </Box>
       </Box>
     </Link>
   );

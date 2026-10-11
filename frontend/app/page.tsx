@@ -6,14 +6,13 @@ import FloatingSearch from "@/components/home/FloatingSearch";
 import RecommendedSection from "@/components/home/RecommendedSection";
 import EditorialSection from "@/components/home/EditorialSection";
 import CommunitiesSection from "@/components/home/CommunitiesSection";
-import DemoPosterModal from "@/components/home/DemoPosterModal";
-import GallerySection from "@/components/home/GallerySection";
-import PartnersSection from "@/components/home/PartnersSection";
-import VideoShowcaseSection from "@/components/home/VideoShowcaseSection";
 
 // หมายเหตุ: ตัด NewArrivalsSection + ExploreSection ออกจากหน้าแรก (ธีม declutter)
 // ทั้งสองซ้ำซ้อนกับสิ่งที่มีอยู่แล้ว: NewArrivals โชว์กริดสินค้าเดิมซ้ำกับ Recommended,
 // Explore เป็น mini-browse เต็มรูปแบบที่ซ้ำกับหน้า /search และ /category — ไฟล์ยังอยู่เผื่อใช้ที่อื่น
+//
+// GallerySection + VideoShowcaseSection ย้ายไปอยู่ /about แทน (หน้าแรกเน้น shopping,
+// เนื้อหาเชิงเรื่องราว/แบรนด์ไปรวมกับ AboutContent)
 //
 // BannerCarousel ไม่ได้หายไป — ถูกรวมเข้าไปเป็นภาพ cinematic ฝั่งขวาของ HeroSearch
 // (redesign แบบ split hero) เนื้อหา banner จาก backend ยังแสดงครบผ่าน overlay + dots
@@ -36,22 +35,14 @@ export const metadata: Metadata = {
 export default function HomePage() {
   return (
     <MobileLayout>
-      {/* ป๊อบอัพโฆษณาโปสเตอร์ต้อนรับเมื่อเปิดเว็บครั้งแรก (แสดงครั้งเดียว บันทึกใน localStorage) */}
-      <DemoPosterModal />
-      {/* ลำดับตาม mockup: hero (ภาพชนขอบขวา) → ค้นหาลอย → Curated For You → ชุมชนและร้านค้า → Partners → วิดีโอ Advise/video1 → แกลเลอรีผลงาน */}
+      {/* ลำดับ: hero (ภาพชนขอบขวา) → ค้นหาลอย → Curated For You → ชุมชนและร้านค้า → เรื่องราวผ้าไหม */}
       <HeroSearch />
       <FloatingSearch />
       {/* Curated For You (คัดสรรสำหรับคุณ 4 ชิ้น) */}
       <RecommendedSection />
       {/* Communities Section — ชุมชนและร้านค้า (ดีไซน์วงกลมสไตล์ Shopee Mall) */}
       <CommunitiesSection />
-      {/* Partners Section — โลโก้พาร์ทเนอร์ 1 แถว เลื่อนสไลด์ต่อเนื่อง 100vw (ต่อจากชุมชนและร้านค้า) */}
-      <PartnersSection />
-      {/* Video Showcase Section — วิดีโอ Advise.mp4 & video1.mp4 */}
-      <VideoShowcaseSection />
       <EditorialSection />
-      {/* Product Gallery Section */}
-      <GallerySection />
     </MobileLayout>
   );
 }

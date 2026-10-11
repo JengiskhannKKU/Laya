@@ -108,9 +108,8 @@ export default function AboutContent() {
           sx={{
             position: "relative",
             height: { xs: 260, md: 420 },
-            borderRadius: { xs: "20px", md: "24px" },
+            borderRadius: 0,
             overflow: "hidden",
-            boxShadow: "0 20px 50px rgba(19,40,75,0.16)",
           }}
         >
           <Image
@@ -200,16 +199,10 @@ export default function AboutContent() {
               key={pillar.title}
               sx={{
                 bgcolor: "#FFFFFF",
-                borderRadius: "20px",
-                border: "1px solid #EFE9DF",
-                boxShadow: "0 4px 18px rgba(27,42,74,0.04)",
+                borderRadius: 0,
+                border: "none",
                 px: { xs: 3, md: 3.5 },
                 py: { xs: 3, md: 4 },
-                transition: "transform 0.3s cubic-bezier(0.22,0.61,0.36,1), box-shadow 0.3s ease",
-                "&:hover": {
-                  transform: "translateY(-4px)",
-                  boxShadow: "0 14px 34px rgba(27,42,74,0.1)",
-                },
               }}
             >
               <Box

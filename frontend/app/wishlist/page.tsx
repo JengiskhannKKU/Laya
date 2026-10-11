@@ -117,7 +117,7 @@ export default function WishlistPage() {
           <Box sx={{ px: 2, pt: 3 }}>
             <Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 1.5 }}>
               {[1, 2, 3, 4].map((i) => (
-                <Skeleton key={i} variant="rounded" height={240} sx={{ borderRadius: "16px" }} />
+                <Skeleton key={i} variant="rounded" height={240} sx={{ borderRadius: 0 }} />
               ))}
             </Box>
           </Box>
@@ -163,7 +163,7 @@ export default function WishlistPage() {
                     transition={{ delay: idx * 0.05 }}
                     sx={{
                       bgcolor: "#FFFFFF",
-                      borderRadius: "16px",
+                      borderRadius: 0,
                       overflow: "hidden",
                       boxShadow: "0 2px 10px rgba(0,0,0,0.04)",
                       border: "1px solid #E5DFD6",

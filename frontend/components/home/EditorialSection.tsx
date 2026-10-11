@@ -35,7 +35,7 @@ export default function EditorialSection() {
         sx={{
           display: "grid",
           gridTemplateColumns: { xs: "1fr", sm: "0.9fr 1.1fr" },
-          borderRadius: { xs: "20px", md: "24px" },
+          borderRadius: 0,
           overflow: "hidden",
           bgcolor: "#FFFFFF",
           boxShadow: "0 10px 40px rgba(27,42,74,0.08)",

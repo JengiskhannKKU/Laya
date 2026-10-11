@@ -9,7 +9,11 @@ import IconButton from "@mui/material/IconButton";
 import Button from "@mui/material/Button";
 import Avatar from "@mui/material/Avatar";
 import Badge from "@mui/material/Badge";
+import Drawer from "@mui/material/Drawer";
 import { useTheme, useMediaQuery } from "@mui/material";
+import MenuRoundedIcon from "@mui/icons-material/MenuRounded";
+import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
+import ChevronRightRoundedIcon from "@mui/icons-material/ChevronRightRounded";
 import SearchRoundedIcon from "@mui/icons-material/SearchRounded";
 import FavoriteBorderRoundedIcon from "@mui/icons-material/FavoriteBorderRounded";
 import ShoppingCartRoundedIcon from "@mui/icons-material/ShoppingCartRounded";
@@ -31,6 +35,7 @@ export default function AppTopNav() {
   const isMobileMQ = useMediaQuery(theme.breakpoints.down("md"));
   const [mounted, setMounted] = useState(false);
   const [scrolled, setScrolled] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const cartItems = useCartStore((s) => s.items);
   const { unreadCount } = useNotifications();
   const { unreadCount: unreadChatCount } = useChat();
@@ -49,10 +54,6 @@ export default function AppTopNav() {
 
   // ชุดสีตาม variant — light (หน้าแรก) ตัวอักษร navy บนพื้นครีม/ขาว, navy (หน้าอื่น) ตามเดิม
   const NAV_ICON = light ? "#13284B" : "rgba(255,255,255,0.85)";
-  const NAV_ICON_HOVER = light ? "rgba(19,40,75,0.07)" : "rgba(255,255,255,0.12)";
-  const NAV_LINK = light ? "rgba(19,40,75,0.6)" : "rgba(255,255,255,0.65)";
-  const NAV_LINK_ACTIVE = light ? "#13284B" : "#FFFFFF";
-  const NAV_LINK_HOVER = light ? "#13284B" : "#FFFFFF";
 
   const navLinks = [
     { label: t("nav.home"), path: "/" },
@@ -105,13 +106,13 @@ export default function AppTopNav() {
             : scrolled
               ? "0 1px 0 rgba(255,255,255,0.08), 0 8px 28px rgba(11,20,40,0.32)"
               : "0 1px 0 rgba(255,255,255,0.06)",
-          height: 72,
           display: "flex",
-          alignItems: "center",
+          flexDirection: "column",
           transition:
             "background-color 0.35s ease, box-shadow 0.35s ease, backdrop-filter 0.35s ease",
         }}
       >
+        {/* ── Row 1: wordmark กึ่งกลาง + ไอคอนขวา (แนว Mytheresa/Farfetch — โลโก้เป็นจุดศูนย์กลาง ไม่ใช่ชิดซ้าย) ── */}
         <Box
           sx={{
             maxWidth: 1440,
@@ -120,99 +121,59 @@ export default function AppTopNav() {
             px: { xs: 2.5, sm: 3, md: 3, lg: 5 },
             display: "flex",
             alignItems: "center",
-            height: "100%",
+            height: { xs: 64, md: 76 },
             gap: { md: 1, lg: 2 },
           }}
         >
-          {/* Left: Wordmark */}
+          {/* Left: Burger menu — เปิด sidebar นำทางหลัก (แทนแถวลิงก์เดิม) */}
+          <Box sx={{ flex: 1, display: "flex", alignItems: "center" }}>
+            <IconButton
+              onClick={() => setDrawerOpen(true)}
+              aria-label={t("nav.menu")}
+              sx={{
+                width: 36,
+                height: 36,
+                borderRadius: 0,
+                color: NAV_ICON,
+                "&:hover": { bgcolor: "transparent", opacity: 0.6 },
+              }}
+            >
+              <MenuRoundedIcon fontSize="small" />
+            </IconButton>
+          </Box>
+
+          {/* Center: Wordmark */}
           <Box
             onClick={() => router.push("/")}
             sx={{
-              width: { xs: "auto", md: 120, lg: 160 },
               cursor: "pointer",
               flexShrink: 0,
               display: "flex",
               flexDirection: "column",
+              alignItems: { xs: "flex-start", md: "center" },
               justifyContent: "center",
             }}
           >
-            <LayaLogo variant={light ? "navy" : "white"} height={32} priority />
+            <LayaLogo variant={light ? "navy" : "white"} height={30} priority />
             <Typography
               sx={{
                 fontFamily: '"Cormorant Garamond", "Georgia", serif',
                 fontStyle: "italic",
-                fontSize: "10.5px",
+                fontSize: "10px",
                 color: "#be8e1d",
-                letterSpacing: "0.13em",
-                lineHeight: 1.2,
+                letterSpacing: "0.15em",
+                lineHeight: 1.4,
+                display: { xs: "none", md: "block" },
               }}
             >
               Every Pattern Tells a Story
             </Typography>
           </Box>
 
-          {/* Center: Nav links (desktop only) */}
-          {!isMobile && (
-            <Box
-              sx={{
-                flex: 1,
-                minWidth: 0,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: { md: "18px", lg: "40px" },
-              }}
-            >
-              {navLinks.map((link) => {
-                const active = isActive(link.path);
-                return (
-                  <Box
-                    key={link.path}
-                    onClick={() => router.push(link.path)}
-                    sx={{
-                      position: "relative",
-                      cursor: "pointer",
-                      pb: "4px",
-                      "&:hover .laya-nav-underline": { width: "100%" },
-                      "&:hover .laya-nav-text": { color: NAV_LINK_HOVER },
-                    }}
-                  >
-                    <Typography
-                      className="laya-nav-text"
-                      sx={{
-                        fontFamily: '"Kanit", sans-serif',
-                        fontWeight: active ? 500 : 400,
-                        fontSize: { md: "0.76rem", lg: "0.83rem" },
-                        whiteSpace: "nowrap",
-                        letterSpacing: "0.03em",
-                        color: active ? NAV_LINK_ACTIVE : NAV_LINK,
-                        transition: "color 0.25s ease",
-                      }}
-                    >
-                      {link.label}
-                    </Typography>
-                    <Box
-                      className="laya-nav-underline"
-                      sx={{
-                        position: "absolute",
-                        bottom: 0,
-                        left: 0,
-                        width: active ? "100%" : 0,
-                        height: "1px",
-                        bgcolor: "#C5A55A",
-                        transition: "width 0.3s ease",
-                      }}
-                    />
-                  </Box>
-                );
-              })}
-            </Box>
-          )}
-
           {/* Right: Actions */}
           <Box
             sx={{
-              width: "auto",
+              flex: 1,
               flexShrink: 0,
               display: "flex",
               alignItems: "center",
@@ -230,7 +191,7 @@ export default function AppTopNav() {
                   height: 36,
                   borderRadius: "999px",
                   color: NAV_ICON,
-                  "&:hover": { bgcolor: NAV_ICON_HOVER },
+                  "&:hover": { bgcolor: "transparent", opacity: 0.6 },
                 }}
               >
                 <SearchRoundedIcon fontSize="small" />
@@ -247,7 +208,7 @@ export default function AppTopNav() {
                   height: 36,
                   borderRadius: "999px",
                   color: NAV_ICON,
-                  "&:hover": { bgcolor: NAV_ICON_HOVER },
+                  "&:hover": { bgcolor: "transparent", opacity: 0.6 },
                 }}
               >
                 <FavoriteBorderRoundedIcon fontSize="small" />
@@ -263,7 +224,7 @@ export default function AppTopNav() {
                 height: 36,
                 borderRadius: "999px",
                 color: NAV_ICON,
-                "&:hover": { bgcolor: NAV_ICON_HOVER },
+                "&:hover": { bgcolor: "transparent", opacity: 0.6 },
               }}
             >
               <Badge
@@ -293,7 +254,7 @@ export default function AppTopNav() {
                   height: 36,
                   borderRadius: "999px",
                   color: NAV_ICON,
-                  "&:hover": { bgcolor: NAV_ICON_HOVER },
+                  "&:hover": { bgcolor: "transparent", opacity: 0.6 },
                 }}
               >
                 <Badge
@@ -323,7 +284,7 @@ export default function AppTopNav() {
                   height: 36,
                   borderRadius: "999px",
                   color: NAV_ICON,
-                  "&:hover": { bgcolor: NAV_ICON_HOVER },
+                  "&:hover": { bgcolor: "transparent", opacity: 0.6 },
                 }}
               >
                 <Badge
@@ -344,32 +305,24 @@ export default function AppTopNav() {
               </IconButton>
             )}
 
-            {/* Language toggle */}
+            {/* Language toggle — ข้อความเปล่าไม่มีกรอบ แนว "Thailand | English" ของ mytheresa */}
             <Button
               onClick={toggleLocale}
               size="small"
               aria-label="Toggle language"
               sx={{
                 minWidth: 0,
-                width: 40,
-                height: 30,
                 flexShrink: 0,
-                ml: { xs: 0.25, md: 0.75 },
-                borderRadius: "999px",
+                ml: { xs: 0.25, md: 1 },
+                borderRadius: 0,
                 color: NAV_ICON,
-                border: light
-                  ? "1px solid rgba(19,40,75,0.22)"
-                  : "1px solid rgba(255,255,255,0.2)",
                 fontFamily: '"Kanit", sans-serif',
-                fontWeight: 600,
-                fontSize: "0.68rem",
-                letterSpacing: "0.02em",
-                px: 0,
+                fontWeight: 500,
+                fontSize: "0.72rem",
+                letterSpacing: "0.04em",
+                px: 0.75,
                 textTransform: "none",
-                "&:hover": {
-                  bgcolor: NAV_ICON_HOVER,
-                  borderColor: light ? "rgba(19,40,75,0.4)" : "rgba(255,255,255,0.35)",
-                },
+                "&:hover": { bgcolor: "transparent", opacity: 0.65 },
               }}
             >
               {locale === "th" ? "EN" : "TH"}
@@ -401,7 +354,7 @@ export default function AppTopNav() {
                   bgcolor: light ? "#13284B" : "transparent",
                   color: light ? "#FFFFFF" : "#C5A55A",
                   border: light ? "1px solid #13284B" : "1px solid rgba(197,165,90,0.5)",
-                  borderRadius: "999px",
+                  borderRadius: "2px",
                   fontSize: "0.75rem",
                   fontFamily: '"Kanit", sans-serif',
                   fontWeight: 500,
@@ -424,6 +377,54 @@ export default function AppTopNav() {
         </Box>
       </Box>
 
+      {/* ── Sidebar นำทางหลัก — เปิดจากปุ่ม burger ซ้าย, ชิดซ้าย ตามแนว Sirivannavari/Jim Thompson ── */}
+      <Drawer
+        anchor="left"
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        slotProps={{ paper: { sx: { width: { xs: "82vw", sm: 340 }, bgcolor: "#FFFFFF", borderRadius: 0 } } }}
+      >
+        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", px: 3, py: 2.5 }}>
+          <LayaLogo variant="navy" height={26} />
+          <IconButton onClick={() => setDrawerOpen(false)} sx={{ color: "#1B2A4A", borderRadius: 0 }}>
+            <CloseRoundedIcon fontSize="small" />
+          </IconButton>
+        </Box>
+        <Box sx={{ borderTop: "1px solid #EFE9DD" }} />
+        <Box component="nav" sx={{ py: 1.5 }}>
+          {navLinks.map((link) => {
+            const active = isActive(link.path);
+            return (
+              <Box
+                key={link.path}
+                onClick={() => { setDrawerOpen(false); router.push(link.path); }}
+                sx={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  px: 3,
+                  py: 1.6,
+                  cursor: "pointer",
+                  "&:hover": { bgcolor: "#FAF6F0" },
+                }}
+              >
+                <Typography
+                  sx={{
+                    fontFamily: '"Kanit", sans-serif',
+                    fontWeight: active ? 600 : 400,
+                    fontSize: "0.92rem",
+                    letterSpacing: "0.02em",
+                    color: active ? "#C5A55A" : "#1B2A4A",
+                  }}
+                >
+                  {link.label}
+                </Typography>
+                <ChevronRightRoundedIcon sx={{ fontSize: 18, color: "#C9C2B3" }} />
+              </Box>
+            );
+          })}
+        </Box>
+      </Drawer>
     </>
   );
 }

@@ -2,7 +2,6 @@
 
 import Box from "@mui/material/Box";
 import Typography from "@mui/material/Typography";
-import SparklesIcon from "@mui/icons-material/AutoAwesomeRounded";
 import PlayCircleOutlineRoundedIcon from "@mui/icons-material/PlayCircleOutlineRounded";
 import { motion } from "framer-motion";
 
@@ -54,22 +53,19 @@ export default function VideoShowcaseSection() {
       <Box sx={{ maxWidth: 1280, mx: "auto", px: { xs: 2.5, sm: 3, md: 5 } }}>
         {/* ─── Header ─── */}
         <Box sx={{ textAlign: "center", mb: { xs: 3.5, md: 5.5 } }}>
-          <Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.75, mb: 1 }}>
-            <SparklesIcon sx={{ fontSize: 16, color: GOLD }} />
-            <Typography
-              sx={{
-                fontFamily: FONT,
-                fontWeight: 600,
-                fontSize: "0.8rem",
-                color: GOLD,
-                letterSpacing: "0.14em",
-                textTransform: "uppercase",
-              }}
-            >
-              VIDEO SHOWCASE
-            </Typography>
-            <SparklesIcon sx={{ fontSize: 16, color: GOLD }} />
-          </Box>
+          <Typography
+            sx={{
+              fontFamily: FONT,
+              fontWeight: 600,
+              fontSize: "0.72rem",
+              color: GOLD,
+              letterSpacing: "0.24em",
+              textTransform: "uppercase",
+              mb: 1,
+            }}
+          >
+            VIDEO SHOWCASE
+          </Typography>
 
           <Typography
             component="h2"
@@ -112,15 +108,9 @@ export default function VideoShowcaseSection() {
               key={video.id}
               sx={{
                 bgcolor: "#FFFFFF",
-                borderRadius: "20px",
+                borderRadius: 0,
                 overflow: "hidden",
-                border: "1px solid #EFE8DA",
-                boxShadow: "0 10px 30px rgba(27,42,74,0.08)",
-                transition: "transform 0.3s ease, box-shadow 0.3s ease",
-                "&:hover": {
-                  transform: "translateY(-4px)",
-                  boxShadow: "0 16px 40px rgba(27,42,74,0.16)",
-                },
+                border: "none",
               }}
             >
               {/* Video Container */}
