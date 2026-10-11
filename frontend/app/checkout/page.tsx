@@ -148,7 +148,26 @@ interface PaymentInfo {
   promptpayId: string;
   confirmed: boolean;
   slipUrl?: string;
+  beamChargeId?: string | null;
+  redirectUrl?: string | null;
 }
+
+interface CheckoutTotals {
+  subtotal: number;
+  shippingFee: number;
+  shippingDiscount: number;
+  couponCode: string | null;
+  total: number;
+}
+
+/** วิธีจ่ายผ่านแอปธนาคาร (Beam REDIRECT flow) — โชว์เป็นทางเลือกคู่กับ QR PromptPay */
+const BEAM_BANK_APPS: { id: string; label: string }[] = [
+  { id: "kplus", label: "K PLUS" },
+  { id: "scbEasy", label: "SCB EASY" },
+  { id: "krungsriApp", label: "Krungsri App" },
+  { id: "bangkokBankApp", label: "Bangkok Bank" },
+  { id: "make", label: "MAKE by KBank" },
+];
 
 interface SavedAddress {
   id: string;
@@ -214,10 +233,13 @@ export default function CheckoutPage() {
   // กำลังตรวจสอบ session checkout ค้างอยู่ไหม — กันหน้าเด้งกลับ /cart ก่อนเช็คเสร็จ (ตะกร้ายังไม่ว่าง แต่ payments ยังไม่ทันโหลด)
   const [resumingSession, setResumingSession] = useState(true);
 
-  // ── คูปอง (UI เตรียมไว้ — ยังไม่มี backend รองรับจริง) ──
-  const [showCoupon, setShowCoupon] = useState(false);
+  // ── คูปองค่าจัดส่ง — ตรวจสอบและคำนวณยอดซ้ำจาก backend เมื่อสร้างออเดอร์ ──
+  const [showCoupon, setShowCoupon] = useState(true);
   const [couponCode, setCouponCode] = useState("");
   const [couponMsg, setCouponMsg] = useState("");
+  const [applyingCoupon, setApplyingCoupon] = useState(false);
+  const [appliedCoupon, setAppliedCoupon] = useState<{ couponCode: string; shippingDiscount: number } | null>(null);
+  const [orderTotals, setOrderTotals] = useState<CheckoutTotals | null>(null);
 
   useEffect(() => setHydrated(true), []);
   useEffect(() => {
@@ -262,6 +284,11 @@ export default function CheckoutPage() {
           return;
         }
 
+        // A cancelled checkout must return to the editable form, not the paid success page.
+        if (childOrders.length > 0 && childOrders.every((o) => o.status === "cancelled")) {
+          clearCheckoutSession();
+          return;
+        }
         const stillDraft = childOrders.some((o) => o.status === "draft");
         if (!stillDraft) {
           // จ่ายเงินสำเร็จไปแล้วตอนที่ลูกค้าไม่อยู่หน้านี้ — ไปหน้าสำเร็จเลย
@@ -279,10 +306,14 @@ export default function CheckoutPage() {
         const pay = await payRes.json();
         if (!payRes.ok || !(pay.payments ?? []).length) { clearCheckoutSession(); return; }
 
-        const list: PaymentInfo[] = (pay.payments as { id: string; shopName: string; amount: number; qrPayload: string; promptpayId: string }[]).map((p) => ({
+        const list: PaymentInfo[] = (pay.payments as { id: string; shopName: string; amount: number; qrPayload: string; promptpayId: string; beamChargeId?: string | null; redirectUrl?: string | null }[]).map((p) => ({
           id: p.id, shopName: p.shopName, amount: p.amount, qrPayload: p.qrPayload, promptpayId: p.promptpayId, confirmed: false,
+          beamChargeId: p.beamChargeId ?? null, redirectUrl: p.redirectUrl ?? null,
         }));
         setOrderGroupId(pending.orderGroupId);
+        setOrderTotals({ subtotal: group.subtotal, shippingFee: group.shippingFee,
+          shippingDiscount: group.shippingDiscount ?? 0, couponCode: group.couponCode ?? null, total: group.total });
+        setCouponCode(group.couponCode ?? "");
         setPayments(list);
         setTimeLeft(Math.max(0, 900 - Math.floor(age / 1000)));
         setStep(2);
@@ -300,6 +331,44 @@ export default function CheckoutPage() {
     if (step === 2 && payments.length > 0 && timeLeft > 0) timer = setInterval(() => setTimeLeft((t) => t - 1), 1000);
     return () => clearInterval(timer);
   }, [step, payments.length, timeLeft]);
+
+  /** จ่ายผ่าน Beam ทุกใบไหม (all-or-nothing ตามการตั้งค่า Beam ฝั่ง backend) — ถ้าใช่ไม่ต้องแนบสลิปมือ */
+  const usingBeam = payments.length > 0 && payments.every((p) => !!p.beamChargeId);
+
+  const completeCheckoutSuccess = () => {
+    clearCheckoutSession();
+    clearCart();
+    router.push(`/orders/product/${orderGroupId}/success`);
+  };
+
+  /**
+   * Poll สถานะ payment ที่จ่ายผ่าน Beam ทุก 4 วิ — backend ตรวจสถานะผ่าน Beam API
+   * (mark paid อัตโนมัติ) หน้านี้แค่รอเช็คแล้วพาไปหน้าสำเร็จเมื่อครบทุกใบ
+   */
+  useEffect(() => {
+    if (step !== 2 || !usingBeam) return;
+    const pendingIds = payments.filter((p) => !p.confirmed).map((p) => p.id);
+    if (!pendingIds.length) { completeCheckoutSuccess(); return; }
+
+    const poll = async () => {
+      try {
+        const results = await Promise.all(
+          pendingIds.map((id) => authFetch(`${API_BASE}/api/payments/${id}`).then((r) => r.json()).catch(() => null))
+        );
+        setPayments((prev) => prev.map((p) => {
+          const idx = pendingIds.indexOf(p.id);
+          if (idx === -1) return p;
+          const status = results[idx]?.status;
+          return status === "paid" ? { ...p, confirmed: true } : p;
+        }));
+      } catch {
+        // เช็คไม่สำเร็จ — เดี๋ยว interval รอบถัดไปลองใหม่
+      }
+    };
+    const interval = setInterval(poll, 4000);
+    return () => clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, usingBeam, payments.map((p) => `${p.id}:${p.confirmed}`).join(",")]);
 
   /** โหลดสมุดที่อยู่ — เลือก default (หรือใบแรก) ให้อัตโนมัติ, ถ้าไม่มีเลยให้เปิดฟอร์มใหม่ทันที */
   useEffect(() => {
@@ -352,8 +421,15 @@ export default function CheckoutPage() {
     }
   };
 
-  const subtotal = useMemo(() => cartSubtotal(items), [items]);
-  const total = subtotal + (items.length > 0 ? SHIPPING_FEE : 0);
+  const cartTotal = useMemo(() => cartSubtotal(items), [items]);
+  const subtotal = orderTotals?.subtotal ?? cartTotal;
+  const shippingDiscount = orderTotals?.shippingDiscount ?? (items.length ? appliedCoupon?.shippingDiscount ?? 0 : 0);
+  const shippingBeforeDiscount = orderTotals
+    ? orderTotals.shippingFee + orderTotals.shippingDiscount
+    : (items.length > 0 ? SHIPPING_FEE : 0);
+  const total = orderTotals?.total ?? (subtotal + shippingBeforeDiscount - shippingDiscount);
+  const couponLocked = loading || applyingCoupon || !!orderGroupId;
+  const activeCouponCode = orderTotals?.couponCode ?? appliedCoupon?.couponCode;
 
   /** จัดกลุ่มสินค้าตามร้าน — ให้ลูกค้าเห็นชัดว่าตะกร้ามาจากกี่ร้าน */
   const byShop = useMemo(() => {
@@ -415,47 +491,54 @@ export default function CheckoutPage() {
 
   /** สร้างออเดอร์ + payment (คนละ QR ต่อร้าน จ่ายตรงเข้าบัญชีร้าน) แล้วเข้าขั้นสแกนจ่าย */
   const handleSubmitOrder = async () => {
+    if (applyingCoupon || loading) return;
     setLoading(true);
     setError("");
     try {
       await persistNewAddressIfNeeded();
 
-      const orderRes = await authFetch(`${API_BASE}/api/product-orders`, {
-        method: "POST",
-        body: JSON.stringify({
-          items: items.map((i) => ({ productId: i.productId, variantId: i.variantId, quantity: i.quantity })),
-          shipping: {
-            recipientName: shipping.recipientName,
-            phone: shipping.phone,
-            addressLine1: shipping.addressLine1,
-            subdistrict: shipping.subdistrict,
-            district: shipping.district,
-            province: shipping.province,
-            postalCode: shipping.postalCode,
-            note: shipping.note || undefined,
-            lat: pin?.lat,
-            lng: pin?.lng,
-          },
-          shippingFee: SHIPPING_FEE,
-        }),
-      });
-      const order = await orderRes.json();
-      if (!orderRes.ok) throw new Error(order.error ?? t("checkout.errors.orderFailed"));
-      setOrderGroupId(order.id);
-      saveCheckoutSession(order.id);
+      let paymentGroupId = orderGroupId;
+      if (!paymentGroupId) {
+        const orderRes = await authFetch(`${API_BASE}/api/product-orders`, {
+          method: "POST",
+          body: JSON.stringify({
+            items: items.map((i) => ({ productId: i.productId, variantId: i.variantId, quantity: i.quantity })),
+            shipping: {
+              recipientName: shipping.recipientName,
+              phone: shipping.phone,
+              addressLine1: shipping.addressLine1,
+              subdistrict: shipping.subdistrict,
+              district: shipping.district,
+              province: shipping.province,
+              postalCode: shipping.postalCode,
+              note: shipping.note || undefined,
+              lat: pin?.lat,
+              lng: pin?.lng,
+            },
+            couponCode: appliedCoupon?.couponCode,
+          }),
+        });
+        const order = await orderRes.json();
+        if (!orderRes.ok) throw new Error(order.error ?? t("checkout.errors.orderFailed"));
+        setOrderGroupId(order.id);
+        setOrderTotals({ subtotal: order.subtotal, shippingFee: order.shippingFee,
+          shippingDiscount: order.shippingDiscount ?? 0, couponCode: order.couponCode ?? null, total: order.total });
+        saveCheckoutSession(order.id);
+        paymentGroupId = order.id;
+      }
 
       const payRes = await authFetch(`${API_BASE}/api/payments`, {
         method: "POST",
-        body: JSON.stringify({ productOrderGroupId: order.id }),
+        body: JSON.stringify({ productOrderGroupId: paymentGroupId }),
       });
       const pay = await payRes.json();
       if (!payRes.ok) throw new Error(pay.error ?? t("checkout.errors.paymentCreateFailed"));
 
       const list: PaymentInfo[] = (pay.payments ?? []).map((p: {
-        id: string; shopName: string; amount: number; qrPayload: string; promptpayId: string;
+        id: string; shopName: string; amount: number; qrPayload: string; promptpayId: string; beamChargeId?: string | null; redirectUrl?: string | null;
       }) => ({
         id: p.id, shopName: p.shopName, amount: p.amount, qrPayload: p.qrPayload, promptpayId: p.promptpayId,
-        confirmed: false,
+        confirmed: false, beamChargeId: p.beamChargeId ?? null, redirectUrl: p.redirectUrl ?? null,
       }));
       if (!list.length) throw new Error(t("checkout.errors.paymentCreateFailed"));
       setPayments(list);
@@ -470,8 +553,9 @@ export default function CheckoutPage() {
   };
 
   /** ยืนยันจ่ายแล้วทุกร้านที่ยังไม่ยืนยัน — ต้องแนบสลิปทุกร้านก่อน (ตรวจผ่าน SlipOk ฝั่ง backend) */
+  /** ยืนยันจ่ายแล้วด้วยสลิป — ใช้เฉพาะ fallback ตอน Beam ยังไม่ได้ตั้งค่า (payment ที่จ่ายผ่าน Beam ยืนยันอัตโนมัติผ่าน webhook อยู่แล้ว) */
   const handleConfirmPaid = async () => {
-    const pending = payments.filter((p) => !p.confirmed);
+    const pending = payments.filter((p) => !p.confirmed && !p.beamChargeId);
     if (!pending.length) return;
     if (pending.some((p) => !p.slipUrl)) { setError(t("checkout.errors.attachAllSlips")); return; }
     setPaying(true);
@@ -485,9 +569,7 @@ export default function CheckoutPage() {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error ?? t("checkout.errors.confirmShopFailed").replace("{shop}", p.shopName));
       }
-      clearCheckoutSession();
-      clearCart();
-      router.push(`/orders/product/${orderGroupId}/success`);
+      completeCheckoutSuccess();
     } catch (err) {
       if (err instanceof SessionExpiredError) { handleSessionExpired(); return; }
       setError(err instanceof Error ? err.message : t("checkout.errors.confirmFailed"));
@@ -498,6 +580,46 @@ export default function CheckoutPage() {
 
   const setPaymentSlip = (paymentId: string, slipUrl: string) => {
     setPayments((prev) => prev.map((p) => (p.id === paymentId ? { ...p, slipUrl } : p)));
+  };
+
+  /** ลูกค้าเลือกจ่ายผ่านแอปธนาคาร (Beam REDIRECT) แทน QR — พาไปแอปธนาคารทันที */
+  const handlePayWithBankApp = async (paymentId: string, method: string) => {
+    setError("");
+    try {
+      const res = await authFetch(`${API_BASE}/api/payments/${paymentId}/beam-method`, {
+        method: "POST",
+        body: JSON.stringify({ method }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? t("checkout.errors.genericFailed"));
+      if (data.redirectUrl) window.location.href = data.redirectUrl;
+    } catch (err) {
+      if (err instanceof SessionExpiredError) { handleSessionExpired(); return; }
+      setError(err instanceof Error ? err.message : t("checkout.errors.genericFailed"));
+    }
+  };
+
+  /** QR หมดอายุ — ขอ charge ใหม่จาก Beam (ถ้าใช้ Beam) แล้วรีเซ็ตนาฬิกาถอยหลัง */
+  const handleShowQrAgain = async () => {
+    if (!usingBeam) { setTimeLeft(900); return; }
+    try {
+      const refreshed = await Promise.all(
+        payments.map(async (p) => {
+          const res = await authFetch(`${API_BASE}/api/payments/${p.id}/beam-method`, {
+            method: "POST",
+            body: JSON.stringify({ method: "qrPromptPay" }),
+          });
+          const data = await res.json();
+          if (!res.ok) return p;
+          return { ...p, beamChargeId: data.beamChargeId ?? p.beamChargeId, qrPayload: data.qrPayload ?? p.qrPayload };
+        })
+      );
+      setPayments(refreshed);
+    } catch {
+      // ขอ QR ใหม่ไม่สำเร็จ — อย่างน้อยยังรีเซ็ตนาฬิกาให้กดลองใหม่ได้
+    } finally {
+      setTimeLeft(900);
+    }
   };
 
   const handleBack = () => {
@@ -512,18 +634,38 @@ export default function CheckoutPage() {
     handleConfirmPaid();
   };
 
-  const handleApplyCoupon = () => {
-    if (!couponCode.trim()) return;
-    setCouponMsg(t("checkout.couponDisabledMsg"));
+  const handleApplyCoupon = async () => {
+    if (couponLocked || !couponCode.trim() || !items.length) return;
+    setApplyingCoupon(true);
+    setCouponMsg("");
+    try {
+      const res = await authFetch(`${API_BASE}/api/product-orders/coupon`, {
+        method: "POST", body: JSON.stringify({ couponCode }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAppliedCoupon(null);
+        setCouponMsg(t(res.status === 400 ? "checkout.couponInvalid" : "checkout.couponCheckFailed"));
+        return;
+      }
+      setAppliedCoupon({ couponCode: data.couponCode, shippingDiscount: data.shippingDiscount });
+      setCouponCode(data.couponCode);
+    } catch (err) {
+      if (err instanceof SessionExpiredError) { handleSessionExpired(); return; }
+      setCouponMsg(t("checkout.couponCheckFailed"));
+    } finally {
+      setApplyingCoupon(false);
+    }
   };
 
   const primaryLabel = loading ? t("checkout.creatingOrder") : paying ? t("checkout.verifying")
     : step === 0 ? t("checkout.continueAction")
     : step === 1 ? t("checkout.confirmAndPay").replace("{n}", total.toLocaleString())
+    : usingBeam ? t("checkout.waitingAutoConfirm")
     : t("checkout.paidConfirm");
 
-  // ต้องแนบสลิปครบทุกร้านที่ยังไม่ยืนยันก่อนกดยืนยันได้
-  const allSlipsAttached = payments.filter((p) => !p.confirmed).every((p) => !!p.slipUrl);
+  // ต้องแนบสลิปครบทุกร้านที่ยังไม่ยืนยันก่อนกดยืนยันได้ — ยกเว้น payment ที่จ่ายผ่าน Beam (ยืนยันอัตโนมัติ ไม่ต้องแนบสลิป)
+  const allSlipsAttached = payments.filter((p) => !p.confirmed && !p.beamChargeId).every((p) => !!p.slipUrl);
 
   if (!hydrated || authLoading || resumingSession) {
     return (
@@ -534,7 +676,7 @@ export default function CheckoutPage() {
   }
   if (!user) return null;
 
-  /** สรุปคำสั่งซื้อ + คูปอง + CTA + trust badges — ใช้ซ้ำทั้ง sidebar เดสก์ท็อป (sticky) และแถบล่างมือถือ */
+  /** สรุปคำสั่งซื้อ + CTA + trust badges สำหรับ sidebar เดสก์ท็อป */
   const orderSummaryCard = (
     <Box sx={{ ...cardSx, p: { xs: 2, md: 2.5 } }}>
       <Typography sx={{ fontFamily: FONT, fontWeight: 700, fontSize: "1.05rem", color: NAVY, mb: 2 }}>
@@ -549,36 +691,14 @@ export default function CheckoutPage() {
       </Box>
       <Box sx={{ display: "flex", justifyContent: "space-between", mb: 1.2 }}>
         <Typography sx={{ fontFamily: FONT, fontSize: "0.85rem", color: "#6B7280" }}>{t("checkout.shippingFee")}</Typography>
-        <Typography sx={{ fontFamily: FONT, fontSize: "0.9rem", color: NAVY, fontWeight: 600 }}>฿{SHIPPING_FEE.toLocaleString()}</Typography>
+        <Typography sx={{ fontFamily: FONT, fontSize: "0.9rem", color: NAVY, fontWeight: 600 }}>฿{shippingBeforeDiscount.toLocaleString()}</Typography>
       </Box>
-
-      {/* คูปอง */}
-      <Box
-        onClick={() => setShowCoupon((v) => !v)}
-        sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", cursor: "pointer", py: 0.6 }}
-      >
-        <Box sx={{ display: "flex", alignItems: "center", gap: 0.6 }}>
-          <LocalOfferOutlinedIcon sx={{ fontSize: 15, color: GOLD }} />
-          <Typography sx={{ fontFamily: FONT, fontSize: "0.82rem", color: NAVY, fontWeight: 600 }}>{t("checkout.couponPrompt")}</Typography>
+      {shippingDiscount > 0 && (
+        <Box sx={{ display: "flex", justifyContent: "space-between", mb: 1.2, gap: 1 }}>
+          <Typography sx={{ fontFamily: FONT, fontSize: "0.85rem", color: "#15803D" }}>{t("checkout.shippingDiscount")} ({activeCouponCode})</Typography>
+          <Typography sx={{ fontFamily: FONT, fontSize: "0.9rem", fontWeight: 600, color: "#15803D" }}>−฿{shippingDiscount.toLocaleString()}</Typography>
         </Box>
-        <ExpandMoreRoundedIcon sx={{ fontSize: 18, color: "#9CA3AF", transform: showCoupon ? "rotate(180deg)" : "none", transition: "transform 0.2s" }} />
-      </Box>
-      <Collapse in={showCoupon}>
-        <Box sx={{ display: "flex", gap: 1, mt: 1, mb: 0.5 }}>
-          <TextField
-            size="small" placeholder={t("checkout.couponPlaceholder")} value={couponCode}
-            onChange={(e) => { setCouponCode(e.target.value); setCouponMsg(""); }}
-            sx={{ ...fieldSx, flex: 1 }}
-          />
-          <Button
-            onClick={handleApplyCoupon}
-            sx={{ px: 2, borderRadius: "10px", bgcolor: "#F0EBE3", color: NAVY, fontFamily: FONT, fontWeight: 700, textTransform: "none", "&:hover": { bgcolor: "#E5DFD1" } }}
-          >
-            {t("common.apply")}
-          </Button>
-        </Box>
-        {couponMsg && <Typography sx={{ fontFamily: FONT, fontSize: "0.72rem", color: "#9CA3AF", mb: 0.5 }}>{couponMsg}</Typography>}
-      </Collapse>
+      )}
 
       <Divider sx={{ my: 1.5, borderColor: "#F3EDE2" }} />
 
@@ -589,7 +709,7 @@ export default function CheckoutPage() {
 
       <Button
         variant="contained" fullWidth
-        disabled={loading || paying || (step === 2 && (timeLeft <= 0 || !allSlipsAttached))}
+        disabled={loading || paying || applyingCoupon || (step === 2 && (usingBeam || timeLeft <= 0 || !allSlipsAttached))}
         onClick={handlePrimary}
         startIcon={loading || paying ? <CircularProgress size={18} color="inherit" /> : step === 2 ? <CheckCircleRoundedIcon /> : null}
         sx={{
@@ -678,6 +798,52 @@ export default function CheckoutPage() {
               <Alert severity="error" sx={{ borderRadius: "12px", fontFamily: FONT }} onClose={() => setError("")}>{error}</Alert>
             </Box>
           )}
+
+          {/* Show the coupon before checkout actions at every viewport size. */}
+          <Box sx={{ ...cardSx, p: { xs: 2, md: 2.5 }, mb: 2.5 }} data-testid="checkout-coupon">
+            {/* คูปอง */}
+            <Box
+              component="button" type="button" aria-expanded={showCoupon}
+              onClick={() => setShowCoupon((v) => !v)}
+              sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", cursor: "pointer", width: "100%", border: 0, bgcolor: "transparent", px: 0, py: 0.6 }}
+            >
+              <Box sx={{ display: "flex", alignItems: "center", gap: 0.6 }}>
+                <LocalOfferOutlinedIcon sx={{ fontSize: 15, color: GOLD }} />
+                <Typography sx={{ fontFamily: FONT, fontSize: "0.82rem", color: NAVY, fontWeight: 600 }}>{t("checkout.couponPrompt")}</Typography>
+              </Box>
+              <ExpandMoreRoundedIcon sx={{ fontSize: 18, color: "#9CA3AF", transform: showCoupon ? "rotate(180deg)" : "none", transition: "transform 0.2s" }} />
+            </Box>
+            <Collapse in={showCoupon}>
+              <Typography sx={{ fontFamily: FONT, fontSize: "0.75rem", color: "#6B7280", mt: 1 }}>{t("checkout.couponHint")}</Typography>
+              <Box sx={{ display: "flex", gap: 1, mt: 1, mb: 0.5 }}>
+                <TextField
+                  size="small" placeholder={t("checkout.couponPlaceholder")} value={couponCode}
+                  disabled={couponLocked}
+                  slotProps={{ htmlInput: { "aria-label": t("checkout.couponPlaceholder"), maxLength: 40 } }}
+                  onChange={(e) => { setCouponCode(e.target.value); setAppliedCoupon(null); setCouponMsg(""); }}
+                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void handleApplyCoupon(); } }}
+                  sx={{ ...fieldSx, flex: 1 }}
+                />
+                <Button
+                  onClick={handleApplyCoupon}
+                  disabled={couponLocked || !couponCode.trim() || !items.length}
+                  sx={{ px: 2, borderRadius: "10px", bgcolor: "#F0EBE3", color: NAVY, fontFamily: FONT, fontWeight: 700, textTransform: "none", "&:hover": { bgcolor: "#E5DFD1" } }}
+                >
+                  {applyingCoupon ? <CircularProgress size={16} /> : t("common.apply")}
+                </Button>
+              </Box>
+              {couponMsg && <Typography role="alert" sx={{ fontFamily: FONT, fontSize: "0.75rem", color: "#B91C1C", mb: 0.5 }}>{couponMsg}</Typography>}
+              {shippingDiscount > 0 && <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+                <Typography role="status" sx={{ fontFamily: FONT, fontSize: "0.75rem", color: "#15803D" }}>{t("checkout.couponApplied")}</Typography>
+                {!orderGroupId && <Button size="small" disabled={couponLocked} onClick={() => { setAppliedCoupon(null); setCouponCode(""); setCouponMsg(""); }} sx={{ fontFamily: FONT, minWidth: 0 }}>{t("checkout.couponRemove")}</Button>}
+              </Box>}
+              {orderGroupId && <>
+                <Typography sx={{ fontFamily: FONT, fontSize: "0.72rem", color: "#6B7280", mt: 0.5 }}>{t("checkout.couponLocked")}</Typography>
+                <Button href="/orders" size="small" sx={{ fontFamily: FONT, px: 0, mt: 0.5 }}>{t("checkout.couponViewOrders")}</Button>
+              </>}
+            </Collapse>
+
+          </Box>
 
           {/* ── 2-column layout: เนื้อหาซ้าย 66% / สรุปคำสั่งซื้อขวา sticky 34% (เดสก์ท็อป) ── */}
           <Box sx={{ display: "flex", flexDirection: { xs: "column", md: "row" }, gap: { xs: 0, md: 4 }, alignItems: "flex-start" }}>
@@ -916,6 +1082,7 @@ export default function CheckoutPage() {
                                 <Box sx={{ display: "flex", alignItems: "center", border: "1px solid #E5DFD6", borderRadius: "8px", bgcolor: "#FFFFFF" }}>
                                   <IconButton
                                     size="small" sx={{ p: 0.4 }}
+                                    disabled={loading || !!orderGroupId}
                                     onClick={() => updateQuantity(lineKey, line.quantity - 1)}
                                   >
                                     <RemoveRoundedIcon sx={{ fontSize: 15 }} />
@@ -925,12 +1092,13 @@ export default function CheckoutPage() {
                                   </Typography>
                                   <IconButton
                                     size="small" sx={{ p: 0.4 }}
+                                    disabled={loading || !!orderGroupId}
                                     onClick={() => updateQuantity(lineKey, Math.min(line.quantity + 1, line.product.stock || 99))}
                                   >
                                     <AddRoundedIcon sx={{ fontSize: 15 }} />
                                   </IconButton>
                                 </Box>
-                                <IconButton size="small" onClick={() => removeItem(lineKey)} sx={{ color: "#D1D5DB", "&:hover": { color: "#D32F2F" } }}>
+                                <IconButton size="small" disabled={loading || !!orderGroupId} onClick={() => removeItem(lineKey)} sx={{ color: "#D1D5DB", "&:hover": { color: "#D32F2F" } }}>
                                   <DeleteOutlineRoundedIcon sx={{ fontSize: 16 }} />
                                 </IconButton>
                               </Box>
@@ -1031,24 +1199,63 @@ export default function CheckoutPage() {
                             <Box sx={{ position: "relative", p: 1.8, borderRadius: "16px", border: `1.5px dashed ${GOLD}` }}>
                               <QRCodeSVG value={p.qrPayload} size={200} level="M" style={{ opacity: timeLeft <= 0 ? 0.12 : 1, transition: "opacity .3s" }} />
                               {timeLeft <= 0 && (
-                                <Button onClick={() => setTimeLeft(900)} startIcon={<ReplayRoundedIcon />}
+                                <Button onClick={handleShowQrAgain} startIcon={<ReplayRoundedIcon />}
                                   sx={{ position: "absolute", inset: 0, m: "auto", width: "fit-content", height: "fit-content", bgcolor: NAVY, color: "#FFF", borderRadius: "10px", px: 2, fontFamily: FONT, "&:hover": { bgcolor: "#0F1A30" } }}>
                                   {t("checkout.showQrAgain")}
                                 </Button>
                               )}
                             </Box>
                             <Typography sx={{ fontFamily: FONT, fontSize: "0.8rem", color: "#6B7280", mt: 1.8 }}>
-                              {t("checkout.promptpayLine").replace("{id}", formatPromptPayIdDisplay(p.promptpayId)).replace("{shop}", p.shopName)}
+                              {p.beamChargeId
+                                ? t("checkout.beamPromptpayLine").replace("{shop}", p.shopName)
+                                : t("checkout.promptpayLine").replace("{id}", formatPromptPayIdDisplay(p.promptpayId)).replace("{shop}", p.shopName)}
                             </Typography>
                             <Typography sx={{ fontFamily: FONT, fontSize: "1.75rem", color: NAVY, fontWeight: 700, mt: 0.4 }}>
                               ฿{p.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
                             </Typography>
-                            <SlipUploadBox
-                              paymentId={p.id}
-                              slipUrl={p.slipUrl}
-                              onUploaded={(url) => setPaymentSlip(p.id, url)}
-                              onError={(msg) => setError(msg)}
-                            />
+
+                            {p.beamChargeId ? (
+                              <>
+                                <Box sx={{ display: "flex", alignItems: "center", gap: 0.8, mt: 1.8, px: 1.4, py: 0.8, borderRadius: "10px", bgcolor: p.confirmed ? "#F1F8F2" : "#FDF8F0" }}>
+                                  {p.confirmed
+                                    ? <CheckCircleRoundedIcon sx={{ fontSize: 18, color: "#2E7D32" }} />
+                                    : <CircularProgress size={14} sx={{ color: "#C5A55A" }} />}
+                                  <Typography sx={{ fontFamily: FONT, fontSize: "0.78rem", color: p.confirmed ? "#2E7D32" : "#8E601C" }}>
+                                    {p.confirmed ? t("checkout.beamPaidConfirmed") : t("checkout.waitingAutoConfirm")}
+                                  </Typography>
+                                </Box>
+                                {!p.confirmed && (
+                                  <Box sx={{ width: "100%", mt: 1.6 }}>
+                                    <Typography sx={{ fontFamily: FONT, fontSize: "0.72rem", color: "#9CA3AF", textAlign: "center", mb: 0.8 }}>
+                                      {t("checkout.orPayWithBankApp")}
+                                    </Typography>
+                                    <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.7, justifyContent: "center" }}>
+                                      {BEAM_BANK_APPS.map((app) => (
+                                        <Button
+                                          key={app.id}
+                                          size="small"
+                                          onClick={() => handlePayWithBankApp(p.id, app.id)}
+                                          sx={{
+                                            px: 1.4, py: 0.5, borderRadius: "999px", border: `1px solid ${CARD_BORDER}`,
+                                            color: NAVY, fontFamily: FONT, fontSize: "0.72rem", fontWeight: 600, textTransform: "none",
+                                            "&:hover": { bgcolor: "#FDF8F0", borderColor: GOLD },
+                                          }}
+                                        >
+                                          {app.label}
+                                        </Button>
+                                      ))}
+                                    </Box>
+                                  </Box>
+                                )}
+                              </>
+                            ) : (
+                              <SlipUploadBox
+                                paymentId={p.id}
+                                slipUrl={p.slipUrl}
+                                onUploaded={(url) => setPaymentSlip(p.id, url)}
+                                onError={(msg) => setError(msg)}
+                              />
+                            )}
                           </Box>
                         </Box>
                       ))}
@@ -1108,7 +1315,7 @@ export default function CheckoutPage() {
           )}
           <Button
             variant="contained" fullWidth
-            disabled={loading || paying || (step === 2 && (timeLeft <= 0 || !allSlipsAttached))}
+            disabled={loading || paying || applyingCoupon || (step === 2 && (usingBeam || timeLeft <= 0 || !allSlipsAttached))}
             onClick={handlePrimary}
             startIcon={loading || paying ? <CircularProgress size={18} color="inherit" /> : step === 2 ? <CheckCircleRoundedIcon /> : null}
             sx={{

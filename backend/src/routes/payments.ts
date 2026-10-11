@@ -5,12 +5,76 @@ import { generatePromptPayPayload } from "../utils/promptpay";
 import { createThaiDoc, drawDocHeader, drawKeyValueBlock, drawTable, formatDocNumber, streamPdf } from "../utils/pdf";
 import { verifySlip, slipOkConfigured } from "../utils/slipok";
 import { notifyShopNewOrder, notifyShopInfo, buildOrderItemsSummary } from "../utils/line";
+import { createCharge, getCharge, beamConfigured, beamConfigurationIncomplete, beamWebhookConfigured, verifyWebhookSignature, BeamMethod } from "../utils/beam";
 
 const router = Router();
 
 const PROMPTPAY_ID = process.env.PROMPTPAY_ID ?? "0812345678";
 const PLATFORM_FEE_PERCENT = Number(process.env.PLATFORM_FEE_PERCENT ?? 5);
 const MERCHANT_APP_URL = process.env.MERCHANT_APP_URL ?? "http://localhost:3000";
+const FRONTEND_URL = (process.env.FRONTEND_URL ?? "http://localhost:3000").replace(/\/+$/, "");
+
+/** แปลงชื่อ method ที่ frontend ส่งมา → BeamMethod ที่ utils/beam.ts รู้จัก */
+const FRONTEND_METHOD_TO_BEAM: Record<string, BeamMethod> = {
+  promptpay: "qrPromptPay",
+  qrPromptPay: "qrPromptPay",
+  kplus: "kplus",
+  scbEasy: "scbEasy",
+  krungsriApp: "krungsriApp",
+  bangkokBankApp: "bangkokBankApp",
+  make: "make",
+};
+
+class BeamPaymentError extends Error {
+  constructor(public statusCode: number, public code: string, message: string) {
+    super(message);
+  }
+}
+
+function sendBeamPaymentError(err: unknown, res: Response): boolean {
+  if (!(err instanceof BeamPaymentError)) return false;
+  res.status(err.statusCode).json({ error: err.message, code: err.code });
+  return true;
+}
+
+/**
+ * สร้าง Beam charge ให้ payment ที่เพิ่ง insert/reuse แล้วคืนข้อมูลสำหรับหน้า checkout
+ * ถ้า Beam ยังไม่ตั้งค่า (beamConfigured=false) → คืน null ให้ caller fallback ไปใช้ QR generate เอง
+ */
+async function tryCreateBeamCharge(
+  paymentId: string,
+  amount: number,
+  method: string
+): Promise<{ chargeId: string; beamMethod: BeamMethod; qrPayload?: string; redirectUrl?: string } | null> {
+  if (beamConfigurationIncomplete) {
+    throw new BeamPaymentError(503, "BEAM_NOT_CONFIGURED", "ระบบชำระเงินยังตั้งค่า Merchant ID และ API Key ไม่ครบ");
+  }
+  if (!beamConfigured) return null;
+  const beamMethod = FRONTEND_METHOD_TO_BEAM[method] ?? "qrPromptPay";
+
+  const result = await createCharge({
+    amount,
+    referenceId: paymentId,
+    returnUrl: `${FRONTEND_URL}/checkout`,
+    method: beamMethod,
+  });
+
+  if (!result.ok || !result.chargeId) {
+    console.error("[beam] createCharge failed for payment", paymentId, result.reason);
+    if (result.httpStatus === 401 || result.httpStatus === 403) {
+      throw new BeamPaymentError(503, "BEAM_AUTHENTICATION_FAILED",
+        "ระบบชำระเงินเชื่อมต่อ Beam ไม่สำเร็จ กรุณาให้ผู้ดูแลตรวจสอบ Merchant ID, API Key และ BEAM_ENV ให้ตรงกัน");
+    }
+    throw new BeamPaymentError(502, "BEAM_CHARGE_FAILED", "สร้างรายการชำระเงินกับ Beam ไม่สำเร็จ กรุณาลองใหม่");
+  }
+
+  await query(
+    "UPDATE payments SET beam_charge_id = $1, beam_method = $2, updated_at = NOW() WHERE id = $3",
+    [result.chargeId, beamMethod, paymentId]
+  );
+
+  return { chargeId: result.chargeId, beamMethod, qrPayload: result.qrPayload, redirectUrl: result.redirectUrl };
+}
 
 /** ชื่อลูกค้าไว้แสดงในการ์ด LINE — fallback เป็นอีเมลถ้ายังไม่ตั้ง display_name */
 async function resolveCustomerName(userId: string): Promise<string> {
@@ -120,12 +184,16 @@ router.post("/", requireAuth, async (req: Request, res: Response) => {
           row = inserted[0];
         }
 
+        const beam = await tryCreateBeamCharge(row.id as string, Number(row.amount), method);
+
         payments.push({
           ...mapPayment(row),
           shopId: so.shop_id,
           shopName: so.shop_name,
           promptpayId: PROMPTPAY_ID,
-          qrPayload: method === "promptpay" ? generatePromptPayPayload(PROMPTPAY_ID, Number(row.amount)) : null,
+          beamChargeId: beam?.chargeId ?? null,
+          redirectUrl: beam?.redirectUrl ?? null,
+          qrPayload: beam?.qrPayload ?? (method === "promptpay" ? generatePromptPayPayload(PROMPTPAY_ID, Number(row.amount)) : null),
         });
       }
 
@@ -171,10 +239,13 @@ router.post("/", requireAuth, async (req: Request, res: Response) => {
 
     if (existing.length) {
       const p = existing[0];
+      const beam = await tryCreateBeamCharge(p.id as string, Number(p.amount), method);
       res.json({
         ...mapPayment(p),
         promptpayId,
-        qrPayload: generatePromptPayPayload(promptpayId, Number(p.amount)),
+        beamChargeId: beam?.chargeId ?? null,
+        redirectUrl: beam?.redirectUrl ?? null,
+        qrPayload: beam?.qrPayload ?? generatePromptPayPayload(promptpayId, Number(p.amount)),
       });
       return;
     }
@@ -188,13 +259,18 @@ router.post("/", requireAuth, async (req: Request, res: Response) => {
       [orderId ?? null, weavingOrderId ?? null, userId, amount, platformFee, shopPayout, method]
     );
 
+    const beam = await tryCreateBeamCharge(rows[0].id as string, amount, method);
+
     res.status(201).json({
       ...mapPayment(rows[0]),
       promptpayId,
-      qrPayload: method === "promptpay" ? generatePromptPayPayload(promptpayId, amount) : null,
+      beamChargeId: beam?.chargeId ?? null,
+      redirectUrl: beam?.redirectUrl ?? null,
+      qrPayload: beam?.qrPayload ?? (method === "promptpay" ? generatePromptPayPayload(promptpayId, amount) : null),
     });
   } catch (err) {
     console.error(err);
+    if (sendBeamPaymentError(err, res)) return;
     res.status(500).json({ error: "สร้างรายการชำระเงินไม่สำเร็จ" });
   }
 });
@@ -205,6 +281,216 @@ router.post("/", requireAuth, async (req: Request, res: Response) => {
  * body: { slipUrl }
  * → mark paid, อัปเดตออเดอร์เป็น pending_confirm, แจ้งเตือนร้านค้า
  */
+/**
+ * มาร์ค payment เป็น paid + ผลข้างเคียงทั้งหมด (อัปเดตสถานะออเดอร์ + แจ้งเตือนร้าน/ลูกค้า)
+ * ใช้ร่วมกันทั้งจาก POST /:id/confirm (แนบสลิปมือ) และ webhook ของ Beam (ยืนยันอัตโนมัติ)
+ */
+async function finalizePaymentPaid(
+  payment: Record<string, unknown>,
+  txRef: string,
+  opts: { slipUrl?: string | null; slipVerified?: boolean } = {}
+) {
+  const payerId = payment.payer_id as string;
+  const slipUrl = opts.slipUrl ?? null;
+  const slipVerified = opts.slipVerified ?? false;
+
+  const updated = await query(
+    `UPDATE payments SET status = 'paid', paid_at = NOW(), transaction_ref = $1,
+     slip_url = $2, slip_verified = $3, slip_verified_at = CASE WHEN $3 THEN NOW() ELSE NULL END,
+     updated_at = NOW() WHERE id = $4 AND status = 'pending'
+     AND beam_charge_id IS NOT DISTINCT FROM $5 RETURNING id`,
+    [txRef, slipUrl, slipVerified, payment.id, payment.beam_charge_id ?? null]
+  );
+  // Polling และ webhook อาจมาพร้อมกัน ให้ทำผลข้างเคียงเฉพาะ request ที่เปลี่ยนสถานะได้
+  if (!updated.length) return;
+
+  const customerName = await resolveCustomerName(payerId);
+
+  // อัปเดตออเดอร์ตัด: draft → pending_confirm (รอร้านคอนเฟิร์ม, US-212)
+  if (payment.order_id) {
+    const orderRows = await query<{ status: string; shop_id: string; customer_id: string }>(
+      "SELECT status, shop_id, customer_id FROM orders WHERE id = $1",
+      [payment.order_id]
+    );
+    if (orderRows.length && orderRows[0].status === "draft") {
+      await query(
+        "UPDATE orders SET status = 'pending_confirm', updated_at = NOW() WHERE id = $1",
+        [payment.order_id]
+      );
+      await query(
+        `INSERT INTO order_status_logs (order_id, old_status, new_status, changed_by, note)
+         VALUES ($1, 'draft', 'pending_confirm', $2, 'ชำระเงินแล้ว — รอร้านยืนยัน')`,
+        [payment.order_id, payerId]
+      );
+    }
+    if (orderRows.length) {
+      const shopOwner = await query<{ user_id: string }>(
+        "SELECT user_id FROM shops WHERE id = $1",
+        [orderRows[0].shop_id]
+      );
+      if (shopOwner.length) {
+        await notify(
+          shopOwner[0].user_id, "order_update",
+          "มีออเดอร์ใหม่รอยืนยัน",
+          `ลูกค้าชำระเงิน ฿${Number(payment.amount).toLocaleString()} แล้ว กรุณายืนยันออเดอร์`,
+          { orderId: payment.order_id, paymentId: payment.id }
+        );
+        await notifyShopNewOrder(orderRows[0].shop_id, {
+          domainLabel: "ออเดอร์ตัดเย็บใหม่",
+          orderId: payment.order_id as string,
+          customerName,
+          total: Number(payment.amount),
+          itemsSummary: await buildOrderItemsSummary("orders", payment.order_id as string),
+          confirmPostbackData: `action=confirm&domain=orders&id=${payment.order_id}`,
+          detailUrl: `${MERCHANT_APP_URL}/merchant/orders`,
+          paymentStatusLabel: "ชำระเงินแล้ว ✅",
+        });
+      }
+    }
+  }
+
+  // ตะกร้าสินค้าพร้อมขาย — payment ผูกกับ product_order เดียว (ร้านเดียว): อัปเดตเฉพาะร้านนั้น
+  if (payment.product_order_id) {
+    const poRows = await query<{ id: string; status: string; shop_id: string }>(
+      "SELECT id, status, shop_id FROM product_orders WHERE id = $1",
+      [payment.product_order_id]
+    );
+    if (poRows.length && poRows[0].status === "draft") {
+      await query(
+        "UPDATE product_orders SET status = 'pending_confirm', updated_at = NOW() WHERE id = $1",
+        [poRows[0].id]
+      );
+      await query(
+        `INSERT INTO product_order_status_logs (product_order_id, old_status, new_status, changed_by, note)
+         VALUES ($1, 'draft', 'pending_confirm', $2, 'ชำระเงินแล้ว — รอร้านยืนยัน')`,
+        [poRows[0].id, payerId]
+      );
+    }
+    if (poRows.length) {
+      const shopOwner = await query<{ user_id: string }>("SELECT user_id FROM shops WHERE id = $1", [poRows[0].shop_id]);
+      if (shopOwner.length) {
+        await notify(
+          shopOwner[0].user_id, "order_update",
+          "มีออเดอร์สินค้าใหม่รอยืนยัน",
+          `ลูกค้าชำระเงิน ฿${Number(payment.amount).toLocaleString()} แล้ว กรุณายืนยันออเดอร์`,
+          { productOrderId: poRows[0].id, paymentId: payment.id }
+        );
+        await notifyShopNewOrder(poRows[0].shop_id, {
+          domainLabel: "ออเดอร์สินค้าใหม่",
+          orderId: poRows[0].id,
+          customerName,
+          total: Number(payment.amount),
+          itemsSummary: await buildOrderItemsSummary("product_orders", poRows[0].id),
+          confirmPostbackData: `action=confirm&domain=product_orders&id=${poRows[0].id}`,
+          detailUrl: `${MERCHANT_APP_URL}/merchant/orders`,
+          paymentStatusLabel: "ชำระเงินแล้ว ✅",
+        });
+      }
+    }
+  } else if (payment.product_order_group_id) {
+    // ── legacy: payment เก่าก่อนย้ายมาผูกรายร้าน (product_order_id เป็น null) — คงพฤติกรรมเดิมไว้ ──
+    const productOrders = await query<{ id: string; status: string; shop_id: string }>(
+      "SELECT id, status, shop_id FROM product_orders WHERE order_group_id = $1",
+      [payment.product_order_group_id]
+    );
+    for (const po of productOrders) {
+      if (po.status === "draft") {
+        await query(
+          "UPDATE product_orders SET status = 'pending_confirm', updated_at = NOW() WHERE id = $1",
+          [po.id]
+        );
+        await query(
+          `INSERT INTO product_order_status_logs (product_order_id, old_status, new_status, changed_by, note)
+           VALUES ($1, 'draft', 'pending_confirm', $2, 'ชำระเงินแล้ว — รอร้านยืนยัน')`,
+          [po.id, payerId]
+        );
+      }
+      const shopOwner = await query<{ user_id: string }>("SELECT user_id FROM shops WHERE id = $1", [po.shop_id]);
+      if (shopOwner.length) {
+        await notify(
+          shopOwner[0].user_id, "order_update",
+          "มีออเดอร์สินค้าใหม่รอยืนยัน",
+          `ลูกค้าชำระเงินแล้ว กรุณายืนยันออเดอร์`,
+          { productOrderId: po.id, paymentId: payment.id }
+        );
+        await notifyShopNewOrder(po.shop_id, {
+          domainLabel: "ออเดอร์สินค้าใหม่",
+          orderId: po.id,
+          customerName,
+          total: Number(payment.amount),
+          itemsSummary: await buildOrderItemsSummary("product_orders", po.id),
+          confirmPostbackData: `action=confirm&domain=product_orders&id=${po.id}`,
+          detailUrl: `${MERCHANT_APP_URL}/merchant/orders`,
+          paymentStatusLabel: "ชำระเงินแล้ว ✅",
+        });
+      }
+    }
+  }
+
+  // ออเดอร์ทอ: สร้างมาเป็น pending_confirm อยู่แล้ว — แจ้งเตือนร้านอย่างเดียว
+  if (payment.weaving_order_id) {
+    const wo = await query<{ shop_id: string }>(
+      "SELECT shop_id FROM weaving_orders WHERE id = $1",
+      [payment.weaving_order_id]
+    );
+    if (wo.length) {
+      const shopOwner = await query<{ user_id: string }>(
+        "SELECT user_id FROM shops WHERE id = $1",
+        [wo[0].shop_id]
+      );
+      if (shopOwner.length) {
+        await notify(
+          shopOwner[0].user_id, "order_update",
+          "มีออเดอร์ทอผ้าใหม่รอยืนยัน",
+          `ลูกค้าชำระเงิน ฿${Number(payment.amount).toLocaleString()} แล้ว กรุณายืนยันออเดอร์ทอผ้า`,
+          { weavingOrderId: payment.weaving_order_id, paymentId: payment.id }
+        );
+        await notifyShopInfo(wo[0].shop_id, {
+          title: "ลูกค้าชำระเงินออเดอร์ทอผ้าแล้ว",
+          body: `ยอด ฿${Number(payment.amount).toLocaleString()} — ${customerName}`,
+          detailUrl: `${MERCHANT_APP_URL}/merchant/orders`,
+        });
+      }
+    }
+  }
+
+  await notify(
+    payerId, "order_update",
+    "ชำระเงินสำเร็จ",
+    `ยอด ฿${Number(payment.amount).toLocaleString()} — รอร้านยืนยันออเดอร์`,
+    { paymentId: payment.id, orderId: payment.order_id, weavingOrderId: payment.weaving_order_id, productOrderGroupId: payment.product_order_group_id }
+  );
+}
+
+/** ตรวจสถานะจาก Beam โดยตรงก่อนยืนยันเงิน ไม่รับสถานะจาก browser */
+async function syncBeamPayment(payment: Record<string, unknown>) {
+  if (payment.status !== "pending" || !payment.beam_charge_id) return;
+  const chargeId = payment.beam_charge_id as string;
+  const charge = await getCharge(chargeId);
+  if (!charge.ok) return; // API ขัดข้อง: คงสถานะเดิมแล้วตรวจใหม่รอบถัดไป
+  if (charge.referenceId !== payment.id || charge.currency !== "THB" ||
+      charge.amount !== Math.round(Number(payment.amount) * 100)) {
+    console.warn("[beam] charge does not match payment", payment.id);
+    return;
+  }
+  if (charge.status === "SUCCEEDED") {
+    await finalizePaymentPaid(payment, chargeId);
+  } else if (charge.status === "FAILED") {
+    const updated = await query(
+      `UPDATE payments SET status = 'failed', transaction_ref = $1, updated_at = NOW()
+       WHERE id = $2 AND status = 'pending' AND beam_charge_id = $1 RETURNING id`,
+      [chargeId, payment.id]
+    );
+    if (updated.length) {
+      await notify(payment.payer_id as string, "order_update", "ชำระเงินไม่สำเร็จ",
+        `รายการชำระเงิน ฿${Number(payment.amount).toLocaleString()} ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง`,
+        { paymentId: payment.id, failureCode: charge.failureCode ?? null });
+    }
+  }
+  const rows = await query<Record<string, unknown>>("SELECT * FROM payments WHERE id = $1", [payment.id]);
+  if (rows.length) Object.assign(payment, rows[0]);
+}
+
 router.post("/:id/confirm", requireAuth, async (req: Request, res: Response) => {
   try {
     const { userId, role } = req.user!;
@@ -228,6 +514,11 @@ router.post("/:id/confirm", requireAuth, async (req: Request, res: Response) => 
       return;
     }
 
+    if (payment.beam_charge_id) {
+      res.status(409).json({ error: "รายการ Beam ต้องยืนยันสถานะจาก Beam API" });
+      return;
+    }
+
     // ตรวจสลิปผ่าน SlipOk ถ้าตั้งค่าไว้ — ถ้ายังไม่ตั้งค่า เก็บสลิปไว้ให้ร้าน/แอดมินตรวจเอง
     let txRef: string;
     let slipVerified = false;
@@ -243,174 +534,123 @@ router.post("/:id/confirm", requireAuth, async (req: Request, res: Response) => 
       txRef = `SLIP-${Date.now()}`;
     }
 
-    await query(
-      `UPDATE payments SET status = 'paid', paid_at = NOW(), transaction_ref = $1,
-       slip_url = $2, slip_verified = $3, slip_verified_at = CASE WHEN $3 THEN NOW() ELSE NULL END,
-       updated_at = NOW() WHERE id = $4`,
-      [txRef, slipUrl, slipVerified, req.params.id]
-    );
-
-    const customerName = await resolveCustomerName(userId as string);
-
-    // อัปเดตออเดอร์ตัด: draft → pending_confirm (รอร้านคอนเฟิร์ม, US-212)
-    if (payment.order_id) {
-      const orderRows = await query<{ status: string; shop_id: string; customer_id: string }>(
-        "SELECT status, shop_id, customer_id FROM orders WHERE id = $1",
-        [payment.order_id]
-      );
-      if (orderRows.length && orderRows[0].status === "draft") {
-        await query(
-          "UPDATE orders SET status = 'pending_confirm', updated_at = NOW() WHERE id = $1",
-          [payment.order_id]
-        );
-        await query(
-          `INSERT INTO order_status_logs (order_id, old_status, new_status, changed_by, note)
-           VALUES ($1, 'draft', 'pending_confirm', $2, 'ชำระเงินแล้ว — รอร้านยืนยัน')`,
-          [payment.order_id, userId]
-        );
-      }
-      if (orderRows.length) {
-        const shopOwner = await query<{ user_id: string }>(
-          "SELECT user_id FROM shops WHERE id = $1",
-          [orderRows[0].shop_id]
-        );
-        if (shopOwner.length) {
-          await notify(
-            shopOwner[0].user_id, "order_update",
-            "มีออเดอร์ใหม่รอยืนยัน",
-            `ลูกค้าชำระเงิน ฿${Number(payment.amount).toLocaleString()} แล้ว กรุณายืนยันออเดอร์`,
-            { orderId: payment.order_id, paymentId: payment.id }
-          );
-          await notifyShopNewOrder(orderRows[0].shop_id, {
-            domainLabel: "ออเดอร์ตัดเย็บใหม่",
-            orderId: payment.order_id as string,
-            customerName,
-            total: Number(payment.amount),
-            itemsSummary: await buildOrderItemsSummary("orders", payment.order_id as string),
-            confirmPostbackData: `action=confirm&domain=orders&id=${payment.order_id}`,
-            detailUrl: `${MERCHANT_APP_URL}/merchant/orders`,
-            paymentStatusLabel: "ชำระเงินแล้ว ✅",
-          });
-        }
-      }
-    }
-
-    // ตะกร้าสินค้าพร้อมขาย — payment ผูกกับ product_order เดียว (ร้านเดียว): อัปเดตเฉพาะร้านนั้น
-    if (payment.product_order_id) {
-      const poRows = await query<{ id: string; status: string; shop_id: string }>(
-        "SELECT id, status, shop_id FROM product_orders WHERE id = $1",
-        [payment.product_order_id]
-      );
-      if (poRows.length && poRows[0].status === "draft") {
-        await query(
-          "UPDATE product_orders SET status = 'pending_confirm', updated_at = NOW() WHERE id = $1",
-          [poRows[0].id]
-        );
-        await query(
-          `INSERT INTO product_order_status_logs (product_order_id, old_status, new_status, changed_by, note)
-           VALUES ($1, 'draft', 'pending_confirm', $2, 'ชำระเงินแล้ว — รอร้านยืนยัน')`,
-          [poRows[0].id, userId]
-        );
-      }
-      if (poRows.length) {
-        const shopOwner = await query<{ user_id: string }>("SELECT user_id FROM shops WHERE id = $1", [poRows[0].shop_id]);
-        if (shopOwner.length) {
-          await notify(
-            shopOwner[0].user_id, "order_update",
-            "มีออเดอร์สินค้าใหม่รอยืนยัน",
-            `ลูกค้าชำระเงิน ฿${Number(payment.amount).toLocaleString()} แล้ว กรุณายืนยันออเดอร์`,
-            { productOrderId: poRows[0].id, paymentId: payment.id }
-          );
-          await notifyShopNewOrder(poRows[0].shop_id, {
-            domainLabel: "ออเดอร์สินค้าใหม่",
-            orderId: poRows[0].id,
-            customerName,
-            total: Number(payment.amount),
-            itemsSummary: await buildOrderItemsSummary("product_orders", poRows[0].id),
-            confirmPostbackData: `action=confirm&domain=product_orders&id=${poRows[0].id}`,
-            detailUrl: `${MERCHANT_APP_URL}/merchant/orders`,
-            paymentStatusLabel: "ชำระเงินแล้ว ✅",
-          });
-        }
-      }
-    } else if (payment.product_order_group_id) {
-      // ── legacy: payment เก่าก่อนย้ายมาผูกรายร้าน (product_order_id เป็น null) — คงพฤติกรรมเดิมไว้ ──
-      const productOrders = await query<{ id: string; status: string; shop_id: string }>(
-        "SELECT id, status, shop_id FROM product_orders WHERE order_group_id = $1",
-        [payment.product_order_group_id]
-      );
-      for (const po of productOrders) {
-        if (po.status === "draft") {
-          await query(
-            "UPDATE product_orders SET status = 'pending_confirm', updated_at = NOW() WHERE id = $1",
-            [po.id]
-          );
-          await query(
-            `INSERT INTO product_order_status_logs (product_order_id, old_status, new_status, changed_by, note)
-             VALUES ($1, 'draft', 'pending_confirm', $2, 'ชำระเงินแล้ว — รอร้านยืนยัน')`,
-            [po.id, userId]
-          );
-        }
-        const shopOwner = await query<{ user_id: string }>("SELECT user_id FROM shops WHERE id = $1", [po.shop_id]);
-        if (shopOwner.length) {
-          await notify(
-            shopOwner[0].user_id, "order_update",
-            "มีออเดอร์สินค้าใหม่รอยืนยัน",
-            `ลูกค้าชำระเงินแล้ว กรุณายืนยันออเดอร์`,
-            { productOrderId: po.id, paymentId: payment.id }
-          );
-          await notifyShopNewOrder(po.shop_id, {
-            domainLabel: "ออเดอร์สินค้าใหม่",
-            orderId: po.id,
-            customerName,
-            total: Number(payment.amount),
-            itemsSummary: await buildOrderItemsSummary("product_orders", po.id),
-            confirmPostbackData: `action=confirm&domain=product_orders&id=${po.id}`,
-            detailUrl: `${MERCHANT_APP_URL}/merchant/orders`,
-            paymentStatusLabel: "ชำระเงินแล้ว ✅",
-          });
-        }
-      }
-    }
-
-    // ออเดอร์ทอ: สร้างมาเป็น pending_confirm อยู่แล้ว — แจ้งเตือนร้านอย่างเดียว
-    if (payment.weaving_order_id) {
-      const wo = await query<{ shop_id: string }>(
-        "SELECT shop_id FROM weaving_orders WHERE id = $1",
-        [payment.weaving_order_id]
-      );
-      if (wo.length) {
-        const shopOwner = await query<{ user_id: string }>(
-          "SELECT user_id FROM shops WHERE id = $1",
-          [wo[0].shop_id]
-        );
-        if (shopOwner.length) {
-          await notify(
-            shopOwner[0].user_id, "order_update",
-            "มีออเดอร์ทอผ้าใหม่รอยืนยัน",
-            `ลูกค้าชำระเงิน ฿${Number(payment.amount).toLocaleString()} แล้ว กรุณายืนยันออเดอร์ทอผ้า`,
-            { weavingOrderId: payment.weaving_order_id, paymentId: payment.id }
-          );
-          await notifyShopInfo(wo[0].shop_id, {
-            title: "ลูกค้าชำระเงินออเดอร์ทอผ้าแล้ว",
-            body: `ยอด ฿${Number(payment.amount).toLocaleString()} — ${customerName}`,
-            detailUrl: `${MERCHANT_APP_URL}/merchant/orders`,
-          });
-        }
-      }
-    }
-
-    await notify(
-      userId as string, "order_update",
-      "ชำระเงินสำเร็จ",
-      `ยอด ฿${Number(payment.amount).toLocaleString()} — รอร้านยืนยันออเดอร์`,
-      { paymentId: payment.id, orderId: payment.order_id, weavingOrderId: payment.weaving_order_id, productOrderGroupId: payment.product_order_group_id }
-    );
+    await finalizePaymentPaid(payment, txRef, { slipUrl, slipVerified });
 
     res.json({ id: req.params.id, status: "paid", transactionRef: txRef });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "ยืนยันการชำระเงินไม่สำเร็จ" });
+  }
+});
+
+/**
+ * POST /api/payments/:id/beam-method
+ * ลูกค้าสลับวิธีจ่ายของ payment ที่ยัง pending ไปใช้แอปธนาคารผ่าน Beam (KPLUS/SCB EASY/...)
+ * → สร้าง charge ใหม่แทนอันเดิม คืน redirectUrl ให้ frontend พาไปแอปธนาคาร
+ */
+router.post("/:id/beam-method", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { userId } = req.user!;
+    const { method } = req.body as { method?: string };
+    if (!method || !FRONTEND_METHOD_TO_BEAM[method]) {
+      res.status(400).json({ error: "ไม่รู้จักวิธีชำระเงินนี้" });
+      return;
+    }
+    if (!beamConfigured) { res.status(400).json({ error: "ยังไม่ได้เปิดใช้งาน Beam Checkout" }); return; }
+
+    const rows = await query<Record<string, unknown>>("SELECT * FROM payments WHERE id = $1", [req.params.id]);
+    if (!rows.length) { res.status(404).json({ error: "ไม่พบรายการชำระเงิน" }); return; }
+
+    const payment = rows[0];
+    if (payment.payer_id !== userId) { res.status(403).json({ error: "Forbidden" }); return; }
+    if (payment.status !== "pending") { res.status(409).json({ error: `รายการนี้อยู่ในสถานะ ${payment.status} แล้ว` }); return; }
+
+    const beam = await tryCreateBeamCharge(payment.id as string, Number(payment.amount), method);
+    if (!beam) { res.status(502).json({ error: "สร้างรายการชำระเงินกับ Beam ไม่สำเร็จ กรุณาลองใหม่" }); return; }
+
+    res.json({ beamChargeId: beam.chargeId, redirectUrl: beam.redirectUrl ?? null, qrPayload: beam.qrPayload ?? null });
+  } catch (err) {
+    console.error(err);
+    if (sendBeamPaymentError(err, res)) return;
+    res.status(500).json({ error: "สลับวิธีชำระเงินไม่สำเร็จ" });
+  }
+});
+
+/**
+ * POST /api/payments/webhook/beam — Beam เรียกกลับมาแจ้งผล charge (ไม่ต้อง auth, ตรวจด้วย HMAC signature แทน)
+ * charge.succeeded → mark paid + side effects เดิมทั้งหมด (เหมือนแนบสลิปสำเร็จ)
+ * charge.failed → mark failed
+ * ต้องตอบ 2xx เมื่อประมวลผลสำเร็จเท่านั้น (ตอบ non-2xx แล้ว Beam จะ retry ให้เอง ตาม spec)
+ */
+router.post("/webhook/beam", async (req: Request, res: Response) => {
+  try {
+    const signature = req.headers["x-beam-signature"] as string | undefined;
+    const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+
+    if (!beamWebhookConfigured || !rawBody || !verifyWebhookSignature(rawBody, signature)) {
+      console.warn("[beam webhook] signature verify FAILED → 401 (เช็ค BEAM_WEBHOOK_KEY)");
+      res.status(401).json({ error: "Invalid signature" });
+      return;
+    }
+
+    const event = req.headers["x-beam-event"] as string | undefined;
+    if (event !== "charge.succeeded" && event !== "charge.failed") {
+      res.status(200).json({ ok: true, ignored: true });
+      return;
+    }
+    const body = req.body as {
+      chargeId?: string; merchantId?: string; referenceId?: string;
+      amount?: number; currency?: string; status?: string; failureCode?: string;
+    } | null;
+    const expectedStatus = event === "charge.succeeded" ? "SUCCEEDED" : "FAILED";
+    if (!body || typeof body.chargeId !== "string" || !body.chargeId || body.status !== expectedStatus) {
+      res.status(400).json({ error: "Invalid charge event payload" });
+      return;
+    }
+    const chargeId = body.chargeId;
+
+    const rows = await query<Record<string, unknown>>(
+      "SELECT * FROM payments WHERE beam_charge_id = $1",
+      [chargeId]
+    );
+    if (!rows.length) {
+      // charge ไม่ตรงกับ payment ใดในระบบเรา (อาจเป็น charge ทดสอบจาก Lighthouse) — ack เฉย ๆ ไม่ต้อง retry
+      res.status(200).json({ ok: true });
+      return;
+    }
+
+    const payment = rows[0];
+    if (body.merchantId !== process.env.BEAM_MERCHANT_ID ||
+        body.referenceId !== payment.id || body.currency !== "THB" ||
+        !Number.isSafeInteger(body.amount) || body.amount !== Math.round(Number(payment.amount) * 100)) {
+      res.status(400).json({ error: "Charge does not match payment" });
+      return;
+    }
+    if (payment.status !== "pending") {
+      // ประมวลผลไปแล้ว (webhook อาจส่งซ้ำ) — idempotent, ack เฉยๆ
+      res.status(200).json({ ok: true });
+      return;
+    }
+
+    if (event === "charge.succeeded") {
+      await finalizePaymentPaid(payment, chargeId, {});
+    } else if (event === "charge.failed") {
+      const updated = await query(
+        "UPDATE payments SET status = 'failed', transaction_ref = $1, updated_at = NOW() WHERE id = $2 AND status = 'pending' AND beam_charge_id = $1 RETURNING id",
+        [chargeId, payment.id]
+      );
+      if (updated.length) await notify(
+        payment.payer_id as string, "order_update",
+        "ชำระเงินไม่สำเร็จ",
+        `รายการชำระเงิน ฿${Number(payment.amount).toLocaleString()} ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง`,
+        { paymentId: payment.id, failureCode: body.failureCode ?? null }
+      );
+    }
+
+    res.status(200).json({ ok: true });
+  } catch (err) {
+    console.error("[beam webhook] handling failed:", err);
+    res.status(500).json({ error: "webhook handling failed" });
   }
 });
 
@@ -485,10 +725,14 @@ router.get("/:id", requireAuth, async (req: Request, res: Response) => {
       return;
     }
 
+    await syncBeamPayment(p);
+
     res.json({
       ...mapPayment(p),
       promptpayId: PROMPTPAY_ID,
-      qrPayload: p.status === "pending" && p.method === "promptpay"
+      // Beam-backed payment: อย่า generate QR เอง — ฝั่ง frontend ใช้ qrPayload จากตอนสร้าง charge แทน
+      // (endpoint นี้ใช้ poll เช็ค status เป็นหลัก ไม่ใช่ใบ QR ใหม่)
+      qrPayload: p.status === "pending" && p.method === "promptpay" && !p.beam_charge_id
         ? generatePromptPayPayload(PROMPTPAY_ID, Number(p.amount))
         : null,
     });
@@ -632,6 +876,8 @@ function mapPayment(row: Record<string, unknown>) {
     transactionRef: row.transaction_ref ?? null,
     slipUrl: row.slip_url ?? null,
     slipVerified: row.slip_verified ?? false,
+    beamChargeId: row.beam_charge_id ?? null,
+    beamMethod: row.beam_method ?? null,
     paidAt: row.paid_at ?? null,
     createdAt: row.created_at,
   };

@@ -52,7 +52,43 @@ This project is structured as a robust **Monorepo**, separating the client-side 
 
 ## 📦 Getting Started
 
+### Beam Checkout
+
+Configure these variables on the **backend only**:
+
+```dotenv
+BEAM_ENV=playground
+BEAM_MERCHANT_ID=your-merchant-id
+BEAM_API_KEY=your-merchant-api-key
+FRONTEND_URL=http://localhost:3000
+```
+
+Beam uses HTTPS with `Authorization: Basic base64(merchantId:apiKey)`. Merchant ID is still required; this flow does not need a Partner API Key or Publishable Key. Use the matching key for `playground` or `production` and never put the Merchant API Key in frontend code or `NEXT_PUBLIC_*` variables.
+
+While checkout is open, it polls the backend every four seconds. The backend retrieves the charge from Beam using the same Merchant API Key and checks the payment reference, amount in satang and currency before confirming payment. `BEAM_WEBHOOK_KEY` is optional. To receive updates while checkout is closed, configure a signed webhook in Lighthouse at `<backend-url>/api/payments/webhook/beam` and set its HMAC key in `BEAM_WEBHOOK_KEY`. Unsigned webhooks are always rejected.
+
+When both Merchant ID and API Key are absent, the existing manual PromptPay flow remains available. Partial credentials or Beam request errors do not fall back to manual payment.
+
+In Lighthouse → Developers → Webhooks → Create webhook endpoint, use:
+
+| Field | Value |
+| --- | --- |
+| Endpoint URL | `https://laya-th.com/api/payments/webhook/beam` |
+| Description | `LAYA – รับผลการชำระเงินจาก Beam Checkout` |
+| Event types | `charge.succeeded`, `charge.failed` |
+
+Deploy this backend endpoint before enabling delivery. Select the same Lighthouse environment as `BEAM_ENV`. After creation, copy the **HMAC key from Lighthouse** into `BEAM_WEBHOOK_KEY` on the backend and restart it. This is a separate signing key; do not substitute the Merchant API Key. The endpoint validates the raw request signature, merchant, payment reference, THB amount and event/status pairing. `payment_link.paid` is not used by this Charges API flow.
+
+Offline Beam contract, payment-status and signed HTTP webhook tests: run `node --test tests/beam.test.js tests/beam-webhook.test.js` from `backend`.
+
+To register a webhook before deploying, run `node scripts/beam-webhook-dev.cjs` from `backend`, then `cloudflared tunnel --url http://127.0.0.1:4001 --no-autoupdate`. Append `/api/payments/webhook/beam` to the generated HTTPS URL and paste it into Lighthouse. This local server exposes only the webhook route. GET checks reachability; POST still requires a valid Beam signature. Set the HMAC key in `backend/.env` and restart the local webhook server after creating the Lighthouse endpoint. Keep both processes running while testing; the temporary URL changes when the tunnel is recreated. Replace it with the deployed domain for production.
+
+### Checkout shipping coupon
+
+Checkout shipping coupon: enter `FREESHIP50` before creating an order to waive the ฿50 shipping charge once per checkout, including carts with multiple shops. The backend validates the code and stores the discount with the order; browser-supplied shipping fees or discount amounts are ignored. Run `node scripts/migrate-shipping-coupon.cjs` from `backend` before deploying this feature. Offline tests: `node --test tests/shipping-coupon.test.js`.
+
 ### Prerequisites
+
 - Node.js (v18 or higher)
 - npm
 

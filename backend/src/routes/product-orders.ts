@@ -3,6 +3,7 @@ import { query, getClient } from "../db";
 import { requireAuth } from "../middleware/auth";
 import { createThaiDoc, drawDocHeader, drawKeyValueBlock, drawTable, formatDocNumber, streamPdf } from "../utils/pdf";
 import { notifyShopInfo, notifyShopCancelRequest } from "../utils/line";
+import { shippingQuote, allocateShipping } from "../utils/shipping-coupon";
 
 const router = Router();
 const MERCHANT_APP_URL = process.env.MERCHANT_APP_URL ?? "http://localhost:3000";
@@ -121,16 +122,26 @@ interface ShippingInput {
  * POST /api/product-orders
  * สร้างออเดอร์จากตะกร้า — validate ราคา/สต็อกจาก DB จริง (ไม่เชื่อราคาจาก client)
  * แยกเป็น product_orders ตามร้าน (คนละ shop = คนละออเดอร์) ภายใต้ product_order_groups เดียว
- * body: { items: [{ productId, quantity }], shipping: {...}, shippingFee? }
+ * body: { items: [{ productId, quantity }], shipping: {...}, couponCode? }
  */
+router.post("/coupon", requireAuth, (req: Request, res: Response) => {
+  try {
+    const quote = shippingQuote(req.body.couponCode);
+    if (!quote.couponCode) { res.status(400).json({ error: "กรุณากรอกโค้ดส่วนลด" }); return; }
+    res.json(quote);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : "โค้ดส่วนลดไม่ถูกต้อง" });
+  }
+});
+
 router.post("/", requireAuth, async (req: Request, res: Response) => {
   const client = await getClient();
   try {
     const { userId } = req.user!;
-    const { items, shipping, shippingFee = 0 } = req.body as {
+    const { items, shipping, couponCode: requestedCouponCode } = req.body as {
       items: CartItemInput[];
       shipping: ShippingInput;
-      shippingFee?: number;
+      couponCode?: string;
     };
 
     if (!Array.isArray(items) || items.length === 0) {
@@ -143,6 +154,8 @@ router.post("/", requireAuth, async (req: Request, res: Response) => {
       return;
     }
 
+    // Never accept a shipping fee or discount amount supplied by the browser.
+    const { couponCode, shippingDiscount, shippingFee } = shippingQuote(requestedCouponCode);
     await client.query("BEGIN");
 
     // ดึงข้อมูลสินค้าจริงจาก DB (ราคา/สต็อก/ร้าน) — กันลูกค้าปลอมยอด
@@ -205,24 +218,29 @@ router.post("/", requireAuth, async (req: Request, res: Response) => {
 
     const groupRows = await client.query(
       `INSERT INTO product_order_groups
-         (customer_id, recipient_name, phone, address_line1, subdistrict, district, province, postal_code, note, subtotal, shipping_fee, total, lat, lng)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+         (customer_id, recipient_name, phone, address_line1, subdistrict, district, province, postal_code, note, subtotal, shipping_fee, total, lat, lng, coupon_code, shipping_discount)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
        RETURNING id, created_at`,
       [
         userId, shipping.recipientName, shipping.phone, shipping.addressLine1,
         shipping.subdistrict, shipping.district, shipping.province, shipping.postalCode,
         shipping.note ?? null, subtotal, shippingFee, total,
         shipping.lat ?? null, shipping.lng ?? null,
+        couponCode, shippingDiscount,
       ]
     );
     const groupId = groupRows.rows[0].id;
 
     const lowStockAlerts: { shopId: string; productId: string; name: string; newStock: number; threshold: number }[] = [];
     const createdOrders: Record<string, unknown>[] = [];
+    const shopShippingFees = allocateShipping(
+      [...byShop.values()].map((shopItems) => shopItems.reduce((sum, { item }) => sum + unitPriceOf(item) * item.quantity, 0)),
+      shippingFee
+    );
+    let shopIndex = 0;
     for (const [shopId, shopItems] of byShop) {
       const shopSubtotal = shopItems.reduce((sum, { item }) => sum + unitPriceOf(item) * item.quantity, 0);
-      // ค่าส่งแบ่งตามสัดส่วนยอดร้าน (ปัดเศษที่ร้านสุดท้ายให้ตรงยอดรวม — ทำแบบง่ายด้วยการหารเท่าๆ กันพอสำหรับ MVP)
-      const shopShipping = Math.round((shopSubtotal / subtotal) * Number(shippingFee) * 100) / 100;
+      const shopShipping = shopShippingFees[shopIndex++];
       const shopTotal = shopSubtotal + shopShipping;
 
       const orderRows = await client.query(
@@ -299,6 +317,8 @@ router.post("/", requireAuth, async (req: Request, res: Response) => {
       id: groupId,
       subtotal,
       shippingFee: Number(shippingFee),
+      couponCode,
+      shippingDiscount,
       total,
       orders: createdOrders,
       createdAt: groupRows.rows[0].created_at,
@@ -941,6 +961,8 @@ function mapGroup(row: Record<string, unknown>) {
     note: row.note ?? null,
     subtotal: Number(row.subtotal),
     shippingFee: Number(row.shipping_fee),
+    couponCode: row.coupon_code ?? null,
+    shippingDiscount: Number(row.shipping_discount ?? 0),
     total: Number(row.total),
     createdAt: row.created_at,
   };
