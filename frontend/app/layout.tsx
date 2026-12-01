@@ -170,6 +170,10 @@ export default function RootLayout({
           src="https://www.googletagmanager.com/gtag/js?id=G-ZCPR1SEDZ4"
           strategy="afterInteractive"
         />
+        <Script
+          src="https://anywear.decart.ai/widget/latest/anywear.js?domain=laya-th.com"
+          strategy="afterInteractive"
+        />
         <Script id="google-analytics" strategy="afterInteractive">
           {`
             window.dataLayer = window.dataLayer || [];
